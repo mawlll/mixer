@@ -160,7 +160,7 @@ test("invii: un file vuoto per primo non ferma gli altri", async () => {
 test("eventi: dopo una risposta 502 la pagina si ricollega da sola", async () => {
   const p = await pagina(b); let rotto = 0;
   await p.route("**/api/eventi", (r) => (++rotto <= 1 ? r.fulfill({ status: 502, body: "giù" }) : r.continue()));
-  const vecchi = (await api("/lavori")).filter((x) => x.finito < Date.now() / 1000 - 10).map((x) => x.id); assert.ok(vecchi.length, "servono lavori vecchi");
+  const vecchi = (await api("/lavori")).filter((x) => x.finito && x.finito < Date.now() / 1000 - 10).map((x) => x.id); assert.ok(vecchi.length, "servono lavori vecchi");
   await p.addInitScript(() => { window.__visti = []; });
   await p.vai("");
   await p.evaluate(async () => { (await import("/statici/js/api.js")).lavori.addEventListener("lavoro", (e) => window.__visti.push(e.detail.id)); });

@@ -8,7 +8,7 @@ Site: https://freemixer.multiutility.space · The interface is in Italian.
 
 ## Install
 
-You need Docker with Compose, a 64-bit x86 processor (Intel or AMD) and about ten GB of free space. No graphics card is used. Tested on Windows 11 with Docker Desktop, on Ubuntu 24.04 with Docker and on Ubuntu 26.04 with Podman, from import to separation and export. Not tested yet: the studio on a Mac, and computers with an ARM processor (Apple Silicon included), where Docker has to emulate x86.
+You need Docker with Compose, a 64-bit x86 processor (Intel or AMD) and about ten GB of free space. No graphics card is used. Tested on Windows 11 with Docker Desktop, on Ubuntu 24.04 with Docker, on Ubuntu 26.04 with Podman and on an Intel Mac with Docker, from import to separation and export. The Mac was a GitHub virtual machine, and slow: 50 minutes just to build. Not tested yet: computers with an ARM processor (Apple Silicon included), where Docker has to emulate x86.
 
 ```
 git clone https://github.com/mawlll/mixer.git
