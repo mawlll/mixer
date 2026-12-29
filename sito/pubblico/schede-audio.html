@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schede audio · Mixer</title>
+<meta name="description" content="ASIO e WASAPI, una traccia per ingresso.">
+<meta name="theme-color" content="#0e120f">
+<link rel="stylesheet" href="/stile.css?v=1b58bbe6">
+<script src="/luce.js?v=1b58bbe6"></script>
+<link rel="icon" href="/icona.svg" type="image/svg+xml">
+<link rel="canonical" href="https://freemixer.multiutility.space/schede-audio.html">
+<link rel="alternate" hreflang="it" href="https://freemixer.multiutility.space/schede-audio.html">
+<link rel="alternate" hreflang="en" href="https://freemixer.multiutility.space/en/audio-interfaces.html">
+</head>
+<body>
+<a class="salta" href="#contenuto">Vai al contenuto</a>
+<header><div class="giro">
+<details class="menu"><summary aria-label="Pagine"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12"/></svg></summary><nav aria-label="Pagine"><ul><li><a href="/funzioni.html">Funzioni</a></li><li><a href="/schermate.html">La finestra vera</a></li><li><a href="/installazione.html">Installazione</a></li><li><a href="/schede-audio.html" aria-current="page">Schede audio</a></li><li><a href="/dati.html">Dove vanno i file</a></li><li><a href="/limiti.html">Limiti</a></li><li><a href="/codice.html">Open source</a></li><li><a href="/privacy.html">Privacy e note legali</a></li></ul></nav></details>
+<a class="marca" href="/"><img src="/icona.svg" alt="" width="24" height="24">Mixer</a>
+<a class="lingua" href="/en/audio-interfaces.html" hreflang="en" lang="en">English</a>
+<button class="luce" type="button" hidden aria-label="Cambia luce" title="Cambia luce"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4"/></svg></button>
+</div></header>
+<main id="contenuto" class="giro interna"><h1>Schede audio</h1><p class="sunto">ASIO e WASAPI, una traccia per ingresso.</p><div class="blocchi"><section><h2>Come funziona</h2><div><p>Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma per Windows compreso nel progetto. Parla solo con lo studio sullo stesso computer e non apre porte.</p></div></section><section><h2>Installarlo</h2><div><pre tabindex="0"><code>powershell -ExecutionPolicy Bypass -File ponte\installa.ps1</code></pre><p>Serve Python 3.11, 3.12, 3.13 o 3.14. Aggiungi -Avvio per accenderlo insieme a Windows, -Togli per toglierlo.</p></div></section><section><h2>Quale driver</h2><div><p>Se il produttore della scheda dà un driver ASIO, usa quello. Altrimenti apre la scheda con WASAPI in esclusiva: ASIO4ALL e simili non servono.</p></div></section><section><h2>Se qualcosa va storto</h2><div><p>La registrazione resta sul disco finché lo studio non l&#x27;ha ricevuta tutta. Il ritardo tolto quando suoni sopra un mix è quello dichiarato dal driver: la prima volta controllalo a orecchio.</p></div></section><section><h2>Cosa è stato provato</h2><div><p>Una scheda simulata a 8 ingressi e un ingresso integrato vero, in WASAPI. Nessuna scheda ASIO vera, finora: se la tua fa i capricci, segnalalo su GitHub.</p></div></section></div></main>
+<footer><div class="giro"><p>Mixer · open source (GPL-3.0) · fatto con Claude, di Anthropic</p><p>Software gratuito fornito «così com&#x27;è», senza garanzie. ASIO è un marchio di Steinberg Media Technologies GmbH; gli altri marchi sono dei rispettivi titolari.</p><p><a href="/privacy.html">Privacy e note legali</a> · <a href="https://github.com/mawlll/mixer">GitHub</a></p></div></footer>
+</body>
+</html>

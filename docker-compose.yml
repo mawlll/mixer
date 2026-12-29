@@ -1,0 +1,106 @@
+# Mixer: studio di mixaggio, solo su questo computer. Le impostazioni facoltative stanno in .env (vedi .env.esempio).
+#   pannello  http://127.0.0.1:28484 : interfaccia e API. Leggero, non tocca l'audio se non per mandarlo al browser.
+#   operaio   fa i lavori della coda (analisi, separazione, mix, rese). RETE SPENTA, un lavoro pesante per volta.
+# Le registrazioni originali (/sorgenti) sono montate in SOLA LETTURA in tutti e due.
+name: mixaggio
+
+x-indurito: &indurito
+  read_only: true
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  pannello:
+    <<: *indurito
+    build:
+      context: .
+      dockerfile: pannello/Dockerfile
+    image: mixaggio_pannello
+    container_name: mixaggio_pannello
+    ports:
+      - "127.0.0.1:28484:8000"
+    environment:
+      - ACCESSO_SITO=${ACCESSO_SITO:-}
+    networks:
+      - rete
+    volumes:
+      - dati:/dati
+      - ${MIXAGGIO_AUDIO_HOST:-audio}:/audio
+      - ${MIXAGGIO_SORGENTI_HOST:-./registrazioni}:/sorgenti:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: "2"
+    stop_grace_period: 15s
+
+  # lo stesso pannello per internet, dietro nome e password (pannello/fuori.py). Facoltativo: COMPOSE_PROFILES=fuori e ACCESSO_SITO in .env,
+  # più un tunnel o un proxy https verso 127.0.0.1:10000 che metta l'IP vero in cf-connecting-ip. La password si sceglie in Impostazioni, da 127.0.0.1:28484
+  fuori:
+    <<: *indurito
+    image: mixaggio_pannello
+    container_name: mixaggio_fuori
+    profiles: [fuori]
+    command: ["python", "-m", "uvicorn", "pannello.fuori:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header", "--no-proxy-headers", "--no-access-log", "--timeout-graceful-shutdown", "5"]
+    environment:
+      - ACCESSO_SITO=${ACCESSO_SITO:-}
+      - MIXAGGIO_PULIZIA=no
+    ports:
+      - "127.0.0.1:10000:8000"
+    networks:
+      - rete
+    volumes:
+      - dati:/dati
+      - ${MIXAGGIO_AUDIO_HOST:-audio}:/audio
+      - ${MIXAGGIO_SORGENTI_HOST:-./registrazioni}:/sorgenti:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: "2"
+    stop_grace_period: 15s
+
+  operaio:
+    <<: *indurito
+    build:
+      context: .
+      dockerfile: motore/Dockerfile
+    image: mixaggio_operaio
+    container_name: mixaggio_operaio
+    network_mode: none
+    environment:
+      # quanti fili usano torch, numpy e numba: lo stesso numero di «cpus». Mai più dei processori che Docker vede, altrimenti l'operaio non parte
+      - OMP_NUM_THREADS=${MIXAGGIO_CPU:-4}
+      - MKL_NUM_THREADS=${MIXAGGIO_CPU:-4}
+      - OPENBLAS_NUM_THREADS=${MIXAGGIO_CPU:-4}
+      - NUMBA_NUM_THREADS=${MIXAGGIO_CPU:-4}
+    volumes:
+      - dati:/dati
+      - ${MIXAGGIO_AUDIO_HOST:-audio}:/audio
+      - ${MIXAGGIO_SORGENTI_HOST:-./registrazioni}:/sorgenti:ro
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    pids_limit: 512
+    mem_limit: 12g
+    memswap_limit: 12g
+    cpus: "${MIXAGGIO_CPU:-4}"
+    stop_grace_period: 30s
+
+volumes:
+  dati:
+    name: mixaggio_dati
+  audio:
+    name: mixaggio_audio
+
+networks:
+  rete:
+    name: mixaggio_rete

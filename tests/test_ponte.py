@@ -1,0 +1,212 @@
+"""Il ponte vero sopra una scheda finta, e il suo lato nel pannello."""
+import importlib.util
+import math
+import os
+import struct
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+RADICE = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def p(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(RADICE / "tests" / "ponte_finto"))
+    monkeypatch.setenv("PONTE_REGISTRAZIONI", str(tmp_path / "reg"))
+    sys.modules.pop("sounddevice", None)
+    spec = importlib.util.spec_from_file_location("ponte_vero", RADICE / "ponte" / "ponte.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.MODI = {"ASIO": 0, "Windows WASAPI": 1}
+    yield m
+    sys.modules.pop("sounddevice", None)
+
+
+def campioni(f):
+    from comune.onda import info_wav
+    i, d = info_wav(f), f.read_bytes()
+    d = d[i.inizio:i.inizio + i.campioni * i.canali * 3]
+    v = [int.from_bytes(d[k:k + 3], "little", signed=True) / 8388607 for k in range(0, len(d), 3)]
+    return i, [v[c::i.canali] for c in range(i.canali)]
+
+
+def presa(p, tmp_path, base=None, secondi=0.6, **c):
+    f = tmp_path / "presa.wav"
+    x = p.Presa({"scheda": 0, "freq": 48000, "canali": [1], **c}, p.schede(), base, f)
+    time.sleep(secondi)
+    livelli = x.prendi_livelli()
+    x.ferma()
+    return x, f, livelli
+
+
+def test_elenco(p):
+    s = p.schede()
+    assert [x["nome"] for x in s] == ["Scheda finta 8", "Cuffie finte", "Microfono finto"]      # ASIO prima, MME fuori
+    assert s[2]["freq"] == [44100, 48000] and 96000 in s[0]["freq"]
+
+
+@pytest.mark.parametrize("scheda,canali", [(0, [3, 7]), (0, [1, 2, 3, 4, 5, 6, 7, 8]), (1, [2])])
+def test_ingressi_giusti(p, tmp_path, scheda, canali):
+    x, f, livelli = presa(p, tmp_path, scheda=scheda, canali=canali)
+    i, v = campioni(f)
+    assert (i.canali, i.freq, i.bit) == (len(canali), 48000, 24) and i.campioni == x.campioni > 9600 and not x.persi
+    for c, y, l in zip(canali, v, livelli):
+        atteso = [0.1 * c * math.sin(2 * math.pi * 100 * c * k / 48000) for k in range(2000)]
+        muti = 960 if scheda == 1 else 0                # WASAPI: i primi 20 ms sono sporchi, si azzerano
+        assert not any(y[:muti]) and max(abs(a - b) for a, b in zip(y[muti:], atteso[muti:])) < 1e-5
+        assert abs(l - 0.1 * c) < 0.002
+
+
+def test_base_e_ritardo_tolto(p, tmp_path):
+    import sounddevice as sd
+    b = tmp_path / "base.wav"
+    w = p.Wav24(b, 2, 48000)
+    suono = b"".join(struct.pack("<i", k * 50)[:3] * 2 for k in range(9600))
+    w.scrivi(suono)
+    w.chiudi()
+    x, f, _ = presa(p, tmp_path, p.Base(b), uscita=0, freq=44100)
+    assert x.ritardo == 480 and x.freq == 48000 and x.fine_base
+    _, (y,) = campioni(f)
+    assert max(abs(a - 0.1 * math.sin(2 * math.pi * 100 * (k + 480) / 48000)) for k, a in enumerate(y[:2000])) < 1e-5
+    assert bytes(sd.SUONATO[:len(suono)]) == suono and not any(sd.SUONATO[len(suono):])
+
+
+def test_scheda_troppo_veloce(p, tmp_path, monkeypatch):
+    import sounddevice as sd
+    monkeypatch.setattr(sd, "FRETTA", 1.5)
+    x, _, _ = presa(p, tmp_path, secondi=4, scheda=1)
+    assert "velocità sbagliata" in x.guasto and x.sbagliata
+    monkeypatch.setattr(sd, "FRETTA", 1.0)
+    x, _, _ = presa(p, tmp_path, secondi=4, scheda=1)
+    assert x.guasto is None and abs(x.campioni / 48000 - 4) < 0.2
+
+
+def test_oltre_quattro_giga(p, tmp_path):
+    f = tmp_path / "g.wav"
+    w = p.Wav24(f, 2, 48000)
+    w.f.truncate(80 + 6 * 800_000_000)
+    w.byte = 6 * 800_000_000
+    w.chiudi()
+    from comune.onda import info_wav
+    i = info_wav(f)
+    assert i.campioni == 800_000_000 and i.canali == 2
+
+
+def test_errori_chiari(p, tmp_path):
+    for c in ({"scheda": 9}, {"canali": [9]}, {"canali": []}):
+        with pytest.raises(p.Guasto):
+            presa(p, tmp_path, **c)
+    with pytest.raises(p.Guasto, match="192000"):
+        presa(p, tmp_path, freq=192000)
+    (tmp_path / "x").write_bytes(b"niente")
+    with pytest.raises(p.Guasto):
+        p.Base(tmp_path / "x")
+    for via in ("http://example.org", "https://127.0.0.1", "file:///x"):
+        with pytest.raises(SystemExit):
+            p.Studio(via)
+
+
+# ------------------------------------------------------------------------------ col pannello
+@pytest.fixture
+def servizio(studio, monkeypatch):
+    import socket
+
+    import uvicorn
+    from pannello import ponte as lato
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    porta = s.getsockname()[1]
+    monkeypatch.setenv("MIXAGGIO_OSPITI", f"127.0.0.1:{porta}")
+    import pannello
+    vecchia = sys.modules.pop("pannello.app", None)
+    from pannello.app import app
+    monkeypatch.setattr(lato, "_stato", None)
+    monkeypatch.setattr(lato, "_comando", None)
+    u = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
+    filo = threading.Thread(target=u.run, kwargs={"sockets": [s]}, daemon=True)
+    filo.start()
+    while not u.started:
+        time.sleep(0.02)
+    yield porta
+    u.should_exit = True
+    filo.join(10)
+    sys.modules.pop("pannello.app")                 # le altre prove vogliono la loro, con gli indirizzi di serie
+    if vecchia:
+        sys.modules["pannello.app"] = pannello.app = vecchia
+
+
+def gira(ponte, secondi):
+    fine = time.monotonic() + secondi
+    while time.monotonic() < fine:
+        time.sleep(ponte.giro())
+
+
+def test_giro_completo(p, servizio, monkeypatch):
+    from comune import archivio
+    from comune.errori import Conflitto, ErroreSchema
+    from pannello import accesso
+    from pannello import ponte as lato
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    ordine = {"azione": "registra", "scheda": 0, "freq": 48000, "canali": [2, 5], "progetto_id": pid, "nome": "Sala prove"}
+    with pytest.raises(Conflitto):
+        lato.comanda(ordine)                                # ponte spento
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    b.giro()
+    assert lato.leggi()["vivo"] and len(lato.leggi()["stato"]["schede"]) == 3
+    lato.comanda(ordine)
+    gira(b, 0.8)
+    s = lato.leggi()["stato"]
+    assert s["presa"]["registra"] and s["presa"]["canali"] == [2, 5] and abs(s["presa"]["livelli"][1] - 0.5) < 0.01
+    lato.comanda({"azione": "ferma"})
+    gira(b, 1.5)
+    s = lato.leggi()["stato"]
+    assert s["presa"] is None and s["errore"] is None and s["ferme"] == [] and not list(p.REGISTRAZIONI.glob("*.wav"))
+    (x,) = archivio.sorgenti(pid)
+    assert x["nome"] == "Sala prove.wav"
+    for male in ({"azione": "spegni"}, {**ordine, "canali": []}, {**ordine, "canali": [1, 1]}, {**ordine, "canali": [True]}, {**ordine, "nome": "../x"}, {**ordine, "nome": ""}, {**ordine, "altro": 1}):
+        with pytest.raises(ErroreSchema):
+            lato.comanda(male)
+    monkeypatch.setattr(accesso, "DA_INTERNET", True)
+    assert lato.leggi() == {"casa": False, "vivo": False}
+    for f in (lambda: lato.comanda({"azione": "prova", "scheda": 0, "freq": 48000, "canali": [1]}), lambda: lato.battito({"schede": []})):
+        with pytest.raises(Conflitto):
+            f()
+
+
+def test_presa_guasta_si_riconosce(p, servizio, monkeypatch):
+    import sounddevice as sd
+    from comune import archivio
+    monkeypatch.setattr(sd, "FRETTA", 1.5)
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    b.esegui({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": pid, "nome": "Presa"})
+    gira(b, 5)
+    assert b.presa is None and "velocità sbagliata" in b.errore
+    assert [x["nome"] for x in archivio.sorgenti(pid)] == ["Presa (velocità sbagliata).wav"]
+
+
+def test_invio_caduto_non_perde_niente(p, servizio):
+    from comune import archivio
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    buono, b.studio = b.studio, p.Studio("http://127.0.0.1:9")
+    b.esegui({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": pid, "nome": "Caduta"})
+    time.sleep(0.4)
+    b.esegui({"azione": "ferma"})
+    for _ in range(50):
+        if b.invio["frazione"] == 1:
+            break
+        time.sleep(0.1)
+    assert "resta sul computer" in b.errore and len(list(p.REGISTRAZIONI.glob("*.wav"))) == 1
+    b.studio = buono
+    b.esegui({"azione": "rimanda"})
+    for _ in range(50):
+        if archivio.sorgenti(pid):
+            break
+        time.sleep(0.1)
+    time.sleep(0.2)
+    assert archivio.sorgenti(pid)[0]["nome"] == "Caduta.wav" and not list(p.REGISTRAZIONI.glob("*.wav"))

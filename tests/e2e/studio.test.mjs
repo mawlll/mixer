@@ -1,0 +1,209 @@
+// Prove dell'interfaccia con un browser vero contro server_finto.py (acceso a parte, archivio appena nato). Lancio:
+//   PLAYWRIGHT=... node --test tests/e2e/studio.test.mjs
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { browser, pagina, api, finche, lavoriFiniti, STUDIO } from "./studio.mjs";
+
+let b, brano, stereo;
+const puliti = (p) => assert.deepEqual(p.errori, [], "errori nel browser");
+const PIANI = { concurrency: 3 };
+before(async () => {
+  b = await browser();
+  const br = await api("/progetti/1/brani");
+  brano = br.find((x) => x.nome === "Strada di polvere").id; stereo = br.find((x) => x.nome === "Bis dal vivo").id;
+  await api("/lavori", "POST", { tipo: "automix", brano_id: brano });
+  await lavoriFiniti();
+  for (const v of await api(`/brani/${brano}/versioni`)) await api("/lavori", "POST", { tipo: "rendi", versione_id: v.id });
+  await api("/lavori", "POST", { tipo: "trova_brani", sorgente_id: 1 });
+  await lavoriFiniti();
+});
+after(() => b?.close());
+
+/** Livello efficace di un canale del banco, dal misuratore vero (dB), mediato su mezzo secondo. */
+const livello = (p, i) => p.evaluate(async (i) => {
+  const a = window.__audio, v = [];
+  await new Promise((f) => { const g = () => { v.push(a.livelli[i * 4 + 2] ** 2); if (v.length >= 42) { a.removeEventListener("livelli", g); f(); } }; a.addEventListener("livelli", g); });
+  return 10 * Math.log10(v.reduce((x, y) => x + y, 0) / v.length + 1e-12);
+}, i);
+/** Apre il Banco e, dal modulo vero della pagina, tiene in mano stato e audio. */
+async function banco(p, id = brano) {
+  await p.addInitScript(() => {
+    const vero = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (n, ...r) { if (n === "livelli" || (n === "errore" && this.constructor.name === "Anteprima")) window.__audio = this; if (n === "cambia" && this.constructor.name === "Stato") window.__stato = this; return vero.call(this, n, ...r); };
+  });
+  await p.vai(`banco/${id}`);
+  await p.waitForSelector(".canale");
+}
+const suona = async (p) => { await p.click(".suona"); await p.waitForFunction(() => window.__audio.suona && window.__audio.livelli, null, { timeout: 15000 }); await p.waitForTimeout(400); };
+const leggi = (p, via) => p.evaluate((via) => window.__stato.leggi(via), via);
+const id1 = (p) => p.evaluate(() => Number(document.querySelector(".canale").dataset.chi));
+
+test("ogni pagina si apre senza errori, a 1440 e a 390 px, senza scorrimento laterale", PIANI, async () => {
+  await Promise.all([{}, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }].map(async (o) => {
+    const p = await pagina(b, o);
+    for (const via of ["", "progetto/1", "taglia/1", `banco/${brano}`, `banco/${stereo}`, `confronto/${brano}`, "lavori", "impostazioni"]) {
+      await p.vai(via); await p.waitForTimeout(500);
+      const [w, v, titolo] = await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth, document.querySelector("h1")?.textContent]);
+      assert.ok(w <= v, `${via}: pagina larga ${w} su ${v}`); assert.ok(titolo && titolo !== "La pagina non si apre", `${via}: ${titolo}`);
+    }
+    puliti(p); await p.context().close();
+  }));
+});
+
+test("banco: il fader cambia davvero il livello misurato, muto e solo zittiscono", PIANI, async () => {
+  const p = await pagina(b); await banco(p); await suona(p);
+  const id = await id1(p), prima = await livello(p, 0), db0 = await leggi(p, ["tracce", id, "gain_db"]);
+  const f = p.locator(".fader").first(), r = await f.boundingBox();
+  await p.mouse.move(r.x + r.width / 2, r.y + r.height / 2); await p.mouse.down(); await p.mouse.move(r.x + r.width / 2, r.y + r.height / 2 + 30, { steps: 6 }); await p.mouse.up();
+  await p.waitForTimeout(700);
+  const db1 = await leggi(p, ["tracce", id, "gain_db"]), dopo = await livello(p, 0);
+  assert.ok(db1 < db0 - 3, `fader da ${db0} a ${db1}`); assert.ok(Math.abs(dopo - prima - (db1 - db0)) < 0.6, `misurato ${dopo - prima}, comandato ${db1 - db0}`);
+  await p.keyboard.press("m"); await p.waitForTimeout(700); assert.ok(await livello(p, 0) < -90, "muto");
+  await p.keyboard.press("m"); await p.keyboard.press("2"); await p.keyboard.press("s"); await p.waitForTimeout(700);
+  assert.ok(await livello(p, 0) < -90, "il solo della seconda zittisce la prima"); assert.ok(await livello(p, 1) > -60, "la seconda si sente");
+  puliti(p); await p.context().close();
+});
+
+test("banco: processori, riverbero, eco, ritardo e automazione cambiano il suono senza errori", PIANI, async () => {
+  const p = await pagina(b); await banco(p); await suona(p);
+  const id = await id1(p), n = 4, metti = async (via, v) => { await p.evaluate(([via, v]) => window.__stato.imposta(via, v, "prova"), [via, v]); await p.waitForTimeout(600); };
+  const base = await livello(p, 0);
+  await metti(["tracce", id, "compressore"], { attivo: true, soglia_db: -50, rapporto: 20, attacco_ms: 1, rilascio_ms: 200, ginocchio_db: 0, trucco_db: 0, mix: 1 });
+  const compressa = await livello(p, 0); assert.ok(compressa < base - 12, `compressore: ${base} -> ${compressa}`);
+  assert.ok(Number((await p.locator(".modulo-fx.largo .gr-testo").textContent()).replace(",", ".")) > 12, "riduzione visibile");
+  await metti(["tracce", id, "compressore", "attivo"], false);
+  assert.ok(Math.abs(await livello(p, 0) - base) < 0.6, "spento torna uguale");
+  await metti(["tracce", id, "eq"], [{ attivo: true, tipo: "campana", freq: 440, gain_db: -18, q: 0.5 }]);
+  assert.ok(await livello(p, 0) < base - 8, "eq"); await metti(["tracce", id, "eq"], []);
+  await metti(["tracce", id, "automazione"], [{ t: 0, db: -20 }]);
+  assert.ok(Math.abs(await livello(p, 0) - base + 20) < 0.8, "automazione"); await metti(["tracce", id, "automazione"], []);
+  // mandate: con la traccia in uscita su un bus muto, al master resta solo l'effetto
+  const altri = await p.evaluate(() => [...document.querySelectorAll(".canale")].slice(1, 4).map((x) => x.dataset.chi));
+  for (const x of altri) await p.evaluate((x) => window.__stato.imposta(["tracce", x, "mute"], true, "x"), x);
+  await metti(["bus", "voci", "gain_db"], -60); const M = n + 3;
+  assert.ok(await livello(p, M) < -90, "bus chiuso");
+  await metti(["tracce", id, "mandate", "riverbero_db"], 0); assert.ok(await livello(p, M) > -60, "riverbero"); await metti(["riverbero", "attivo"], false); await p.waitForTimeout(400); assert.ok(await livello(p, M) < -80, "riverbero spento");
+  await metti(["tracce", id, "mandate", "eco_db"], 0); assert.ok(await livello(p, M) > -50, "eco"); await metti(["eco", "attivo"], false); assert.ok(await livello(p, M) < -80, "eco spento non lascia passare la mandata");
+  for (const [via, v] of [[["tracce", id, "ritardo_ms"], -12.5], [["tracce", id, "larghezza"], 0.4], [["tracce", id, "gate", "attivo"], true], [["tracce", id, "deesser", "attivo"], true], [["tracce", id, "saturazione", "attivo"], true], [["master", "mono_sotto_hz"], 120], [["master", "saturazione", "attivo"], true], [["tracce", id, "hpf", "pendenza"], 24]]) await metti(via, v);
+  puliti(p); await p.context().close();
+});
+
+test("banco: equalizzatore trascinabile, tastiera, annulla e ripeti, salva, avviso prima di uscire", PIANI, async () => {
+  const p = await pagina(b); await banco(p);
+  const id = await id1(p), eq = ["tracce", id, "eq"], q = await p.locator(".quadrante.eq").boundingBox();
+  await p.mouse.dblclick(q.x + q.width * 0.5, q.y + q.height * 0.35);
+  assert.equal((await leggi(p, eq)).length, 1);
+  const [prima] = await leggi(p, eq), m = await p.locator('.punto[data-banda="0"]').boundingBox(), x = m.x + 12, y = m.y + 12;
+  await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + q.width * 0.13, y + 50, { steps: 10 }); await p.mouse.up();
+  const [dopo] = await leggi(p, eq);
+  assert.ok(dopo.freq > prima.freq * 1.8 && dopo.gain_db < prima.gain_db - 6, JSON.stringify([prima, dopo]));
+  await p.keyboard.press("Control+z"); assert.deepEqual((await leggi(p, eq))[0], prima, "un trascinamento = un passo");
+  await p.keyboard.press("Control+Shift+z"); assert.deepEqual((await leggi(p, eq))[0], dopo);
+  await p.locator('.punto[data-banda="0"]').focus(); await p.keyboard.press("ArrowUp"); assert.ok((await leggi(p, eq))[0].gain_db > dopo.gain_db);
+  // valore scritto a mano, fuori limite, doppio clic
+  const fader = p.locator(".fader").first(), v = p.locator(".canale").first().locator("input.valore").last();
+  await v.click(); await v.fill("-7,5"); await v.press("Enter"); assert.equal(await leggi(p, ["tracce", id, "gain_db"]), -7.5);
+  await v.click(); await v.fill("99"); await v.press("Enter"); assert.equal(await leggi(p, ["tracce", id, "gain_db"]), -7.5); await p.waitForSelector(".avviso.errore");
+  await fader.dblclick(); assert.equal(await leggi(p, ["tracce", id, "gain_db"]), 0);
+  await fader.focus(); await p.keyboard.press("ArrowDown"); assert.equal(await leggi(p, ["tracce", id, "gain_db"]), -0.5);
+  // uscire con cambi non salvati
+  assert.equal(await p.locator(".sporco").textContent(), "Non salvata");
+  await p.evaluate(() => { location.hash = "#/lavori"; }); await p.click('dialog >> text="Resta qui"');
+  await finche(() => p.evaluate(() => location.hash.startsWith("#/banco/")), 3000, "ritorno al banco"); assert.equal(await leggi(p, ["tracce", id, "gain_db"]), -0.5);
+  await p.keyboard.press("Control+s"); await p.fill("dialog input", "Mix di prova"); await p.keyboard.press("Enter");
+  await p.waitForFunction(() => document.querySelector(".sporco").textContent === "");
+  const salvata = (await api(`/brani/${brano}/versioni`)).find((z) => z.nome === "Mix di prova"), intera = await api(`/versioni/${salvata.id}`);
+  assert.equal(intera.parametri.tracce[id].gain_db, -0.5); assert.equal(intera.parametri.tracce[id].eq.length, 1);
+  await p.keyboard.press("Control+z"); assert.equal(await p.locator(".sporco").textContent(), "Non salvata"); await p.keyboard.press("Control+y"); assert.equal(await p.locator(".sporco").textContent(), "");
+  await p.reload(); await p.waitForSelector(".canale"); assert.equal(await p.locator('select[aria-label="Versione"] option:checked').textContent(), "Mix di prova");
+  puliti(p); await p.context().close();
+});
+
+test("banco: automazione disegnata, tratto, copia e incolla, a parole", PIANI, async () => {
+  const p = await pagina(b); await banco(p);
+  const ids = await p.evaluate(() => [...document.querySelectorAll(".canale")].slice(0, 4).map((x) => Number(x.dataset.chi))), auto = ["tracce", ids[0], "automazione"], o = await p.locator(".banco-onda canvas").boundingBox();
+  await p.keyboard.press("d");
+  await p.mouse.move(o.x + 300, o.y + 40); await p.mouse.down(); for (let i = 1; i <= 40; i++) await p.mouse.move(o.x + 300 + i * 10, o.y + 40 + 25 * Math.sin(i / 6)); await p.mouse.up();
+  const punti = await leggi(p, auto); assert.ok(punti.length >= 4 && punti.length < 40, `${punti.length} punti`); assert.ok(punti.every((x, i) => !i || x.t > punti[i - 1].t), "in ordine");
+  await p.keyboard.press("Control+z"); assert.equal((await leggi(p, auto)).length, 0, "un disegno = un passo"); await p.keyboard.press("Control+y");
+  await p.keyboard.press("d");
+  await p.mouse.move(o.x + 100, o.y + 50); await p.mouse.down(); await p.mouse.move(o.x + 400, o.y + 50, { steps: 5 }); await p.mouse.up();
+  assert.ok(await p.evaluate(() => window.__audio.durata) > 10, "tratto scelto"); assert.ok(await p.evaluate(() => window.__audio.da) < 6);
+  await p.evaluate((i) => window.__stato.imposta(["tracce", i, "compressore", "attivo"], true, "x"), ids[0]);
+  await p.click("h1"); await p.keyboard.press("c"); await p.keyboard.press("2"); await p.keyboard.press("v"); assert.equal(await leggi(p, ["tracce", ids[1], "compressore", "attivo"]), true);
+  const g = await leggi(p, ["tracce", ids[0], "gain_db"]);
+  await p.click('text="A parole"'); await p.fill('.dettaglio input[type=text]', "voce più avanti"); await p.keyboard.press("Enter");
+  assert.equal(await leggi(p, ["tracce", ids[0], "gain_db"]), g + 1);
+  for (const [t, via, f] of [["meno bassi", ["master", "eq"], (e) => e.some((z) => z.freq === 100 && z.gain_db === -1)], ["più caldo", ["master", "eq"], (e) => e.some((z) => z.freq === 250 && z.gain_db > 0)], ["più spazio", ["tracce", ids[0], "mandate", "riverbero_db"], (z) => z > -60], ["voce più indietro", ["tracce", ids[0], "gain_db"], (z) => z === g]]) {
+    await p.fill('.dettaglio input[type=text]', t); await p.keyboard.press("Enter"); assert.ok(f(await leggi(p, via)), t);
+  }
+  puliti(p); await p.context().close();
+});
+
+test("banco: separazione con «parti comunque», poi le parti al posto della madre", PIANI, async () => {
+  const p = await pagina(b); await banco(p, stereo);
+  const madre = await id1(p);
+  await p.click('text="Lavorazioni"'); await p.click('text="Separa le parti"'); await p.click('dialog button[type=submit]');
+  const l = await finche(async () => (await api("/lavori?aperti=1")).find((x) => x.stato === "in_attesa"), 10000, "in attesa");
+  const q = await pagina(b); await q.vai("lavori"); await q.click('text="Parti comunque"');
+  await p.waitForSelector('dialog >> text=/Usale al posto/', { timeout: 20000 }); await p.click('dialog button[type=submit]');
+  await p.waitForFunction((m) => !document.querySelector("dialog") && window.__stato.leggi(["tracce", m, "mute"]), madre, { timeout: 5000 });
+  assert.equal(await p.locator(".canale").count(), 5 + 6); assert.equal(await leggi(p, ["tracce", madre, "mute"]), true);
+  assert.equal(await p.locator(".canale.zitto").count(), 1); assert.ok(l.id);
+  await suona(p); assert.ok(await livello(p, 1) > -60, "una parte suona"); puliti(p); puliti(q); await p.context().close(); await q.context().close();
+});
+
+test("confronto: volume pari davvero, passaggio, alla cieca, motivi, preferita", PIANI, async () => {
+  const p = await pagina(b); await p.vai(`confronto/${brano}`);
+  await p.waitForFunction(() => !document.querySelector(".suona").disabled, null, { timeout: 20000 });
+  // le rese finte hanno volumi diversi (0,9 / 0,35 / 0,6): si rimisura quello che esce, coi guadagni applicati
+  const r = await p.evaluate(async (id) => {
+    const { trattoWav, Confronto } = await import("/statici/js/audio/confronto.js"), { lufs } = await import("/statici/js/audio/dinamica.js"), v = (await (await fetch(`/api/brani/${id}/versioni`)).json()).filter((x) => x.rese.some((y) => y.ascolto)).slice(0, 4);
+    const c = new Confronto(), fuori = [];
+    await c.prepara(v.map((x) => ({ chiave: String(x.id), carica: async (ctx, da, a) => { const w = await trattoWav(`/rese/${x.rese.find((y) => y.ascolto).id}/audio`, da, a), z = ctx.createBuffer(2, w.canali[0].length, w.fs); w.canali.forEach((d, i) => z.copyToChannel(d, i)); return z; } })), 5, 20);
+    for (const x of c.voci) { const k = 10 ** (x.correzione / 20); fuori.push([x.lufs, lufs([0, 1].map((i) => x.buffer.getChannelData(i).map((s) => s * k))), x.piccoDb + x.correzione]); }
+    c.chiudi(); return fuori;
+  }, brano);
+  assert.ok(Math.max(...r.map((x) => x[0])) - Math.min(...r.map((x) => x[0])) > 5, "in partenza sono diverse"); assert.ok(Math.max(...r.map((x) => x[1])) - Math.min(...r.map((x) => x[1])) < 0.05, JSON.stringify(r)); assert.ok(r.every((x) => x[2] <= 0), "nessuna satura");
+  await p.click(".suona"); await p.keyboard.press("b"); assert.equal(await p.locator('.chiama[aria-pressed="true"]').textContent(), "B");
+  await p.click('text="Ascolta alla cieca"'); assert.equal(await p.locator('.voce-ab:has-text("Naturale")').count(), 0); await p.locator('text="Scelgo questa"').first().click();
+  await p.locator('text="Perché suona così"').first().click(); await p.waitForSelector('.motivi >> text=/rimbombo/');
+  await p.locator('.voce-ab:has-text("Calda") >> text="Preferisci"').click(); await p.waitForSelector('.voce-ab:has-text("Calda") .segno.ok');
+  assert.ok((await api(`/brani/${brano}/versioni`)).find((x) => x.nome === "Calda").preferita);
+  puliti(p); await p.context().close();
+});
+
+test("progetto: caricamento a pezzi con ripresa, dal disco, cestino e ritorno; taglia: proposte e brano", PIANI, async () => {
+  const p = await pagina(b), nome = "Nuovo gruppo";
+  await p.vai(""); await p.click('text="Nuovo progetto"'); await p.fill("dialog input", nome); await p.keyboard.press("Enter"); await p.waitForSelector(".deposito");
+  const pid = Number((await p.evaluate(() => location.hash)).match(/\d+/)[0]);
+  // 40 MB = due pezzi; dal terzo invio in poi la rete cade una volta: deve riprendere da solo
+  let giri = 0; await p.route("**/carica?**", (r) => (++giri === 3 ? r.abort() : r.continue()));
+  await p.setInputFiles("input[type=file]", { name: "prova sala.wav", mimeType: "audio/wav", buffer: Buffer.alloc(40 * 1024 * 1024, 1) });
+  const s = await finche(async () => (await api(`/progetti/${pid}/sorgenti`)).find((x) => x.stato === "pronta"), 40000, "sorgente pronta");
+  assert.equal(s.byte, 40 * 1024 * 1024); assert.ok(giri >= 4, "c'è stata la ripresa");
+  p.errori = p.errori.filter((x) => !x.includes("ERR_FAILED"));
+  await p.click('text="Sfoglia il disco"'); await p.click('dialog >> text="Live 2019"'); await p.click('dialog >> text="Bis.wav"'); await p.click("dialog button[type=submit]");
+  await p.waitForSelector('.elenco >> text="Bis.wav"'); await finche(async () => (await api(`/progetti/${pid}/sorgenti`)).filter((x) => x.stato === "pronta").length === 2, 20000, "copiata dal disco");
+  await p.click('[aria-label="Altro per Bis.wav"]'); await p.click('[role=menuitem] >> text="Sposta nel cestino"'); await p.click("dialog button[type=submit]");
+  await p.click('text="Rimetti a posto"'); await p.waitForSelector('.elenco >> text="Bis.wav"');
+  await p.vai("taglia/1"); await p.locator('text="Vedi"').nth(1).click(); assert.equal(await p.inputValue("input.tempo"), "3:22,0");
+  await p.click('text="Crea un brano dal tratto"'); await p.fill('dialog input[type=text]', "Secondo pezzo"); await p.keyboard.press("Enter");
+  const br = await finche(async () => (await api("/progetti/1/brani")).find((x) => x.nome === "Secondo pezzo" && x.stato === "pronto"), 30000, "brano creato"); assert.equal(Math.round(br.durata_s), 168);
+  puliti(p); await p.context().close();
+});
+
+test("cambi rapidi di pagina e clic sul fondo della striscia", async () => {
+  const p = await pagina(b); await p.vai("");
+  // la pagina superata non deve coprire quella nuova col suo avviso d'attesa
+  await p.evaluate(([x, y]) => { location.hash = `#/banco/${x}`; setTimeout(() => { location.hash = `#/confronto/${y}`; }, 0); }, [brano, brano]);
+  await p.waitForTimeout(1500); assert.match(await p.textContent("h1"), /^Confronto/);
+  await banco(p); await p.locator('.canale[data-chi="master"]').click({ position: { x: 20, y: 8 } });
+  await p.waitForSelector('.dettaglio >> text="Limiter"'); puliti(p); await p.context().close();
+});
+
+test("la pagina non esce dalla politica di sicurezza", async () => {
+  const r = await fetch(`${STUDIO}/`); const csp = r.headers.get("content-security-policy");
+  assert.ok(csp.includes("script-src 'self'") && !csp.split(";").find((x) => x.trim().startsWith("script-src")).includes("unsafe"));
+  const t = await r.text(); assert.ok(!/ on\w+=|<style|javascript:|https?:\/\//i.test(t));
+});

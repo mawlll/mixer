@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://freemixer.multiutility.space/sitemap.xml

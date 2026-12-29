@@ -1,0 +1,78 @@
+# Mixer
+
+**A mixing studio that runs on your own computer, explains every choice it makes, and lets you change all of them.**
+
+Mixer takes raw recordings (rehearsals, live shows, separate tracks), finds the songs, separates the parts when only a stereo file exists, proposes three mixes and hands you a full console to finish them. It runs in Docker, in the browser, with no account and no upload: the container that processes the audio has its network switched off, and the panel only passes files to and from your browser and, if you install it, the audio bridge on the same computer.
+
+Site: https://freemixer.multiutility.space · The interface is in Italian.
+
+## Install
+
+You need Docker with Compose on a 64-bit x86 computer. No graphics card is used. Developed and tested on Windows 11 with Docker Desktop; Linux should work the same way but has not been tested yet.
+
+```
+git clone https://github.com/mawlll/mixer.git
+cd mixer
+docker compose up -d --build
+```
+
+The first build downloads about 1.5 GB (Python packages, separation models checked by SHA-256) and takes a few minutes. Then open <http://127.0.0.1:28484>. The worker uses 4 CPU cores and at most 12 GB of memory. Set `MIXAGGIO_CPU` in `.env` to use more cores, or fewer on a smaller computer: a whole number, never more than Docker can see, or the worker will not start.
+
+Folders and optional settings: copy `.env.esempio` to `.env`.
+
+## What it does
+
+| Section | What it does |
+|---|---|
+| Projects | Import by drag and drop or from a read-only folder. Every file is analysed: loudness, peaks, spectrum, clipping, and whether the file is truncated. |
+| Cut | Opens a whole concert or rehearsal and proposes where the songs are. You check start and end by ear. |
+| Multitrack | Several recordings become one song, up to 64 tracks. Files from different recorders are aligned, clock drift included, with a confidence figure. |
+| Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop. It also understands phrases such as "voce più avanti". |
+| Parts | Separates voice, drums, bass and the rest (Demucs), removes noise, hum and clicks, splits a stereo track into left and right. New tracks are added, the original stays. |
+| Automatic mix | Three versions, natural, warm and modern. Every decision comes with the measurement behind it. |
+| Compare | Versions side by side at matched loudness, also blind. |
+| Record | Records from the computer's audio interfaces, one track per input, while you listen to a mix. Needs the small Windows bridge below. |
+| Convert | MP3, M4A, Opus, OGG, FLAC, WAV; one file per channel or per pair; even loudness without squashing the dynamics. |
+| Export | WAV 24 or 16 bit, FLAC, MP3 320, or the processed tracks in a zip. |
+
+## Audio interfaces
+
+A container cannot see the sound card, and a browser cannot open ASIO. `ponte/` is a small Windows program that does both and talks only to the studio on the same computer. It opens no port.
+
+```
+powershell -ExecutionPolicy Bypass -File ponte\installa.ps1
+```
+
+It needs Python 3.11, 3.12, 3.13 or 3.14 and downloads `sounddevice` from PyPI, checked by SHA-256, which contains PortAudio built with ASIO support. If the maker of your interface provides an ASIO driver it is used; otherwise the bridge opens the card through WASAPI in exclusive mode, so wrappers such as ASIO4ALL are not needed. Add `-Avvio` to start it with Windows, `-Togli` to remove it.
+
+So far the bridge has been tested with a simulated 8-input interface and with one real built-in input through WASAPI. No real ASIO interface has been tried yet. Reports are welcome.
+
+## Reaching it from outside
+
+Off by default. Set `COMPOSE_PROFILES=fuori` and `ACCESSO_SITO` in `.env`, and point a Cloudflare Tunnel at `127.0.0.1:10000`. There is no default password: nobody can enter until you choose one in Settings, from the computer itself. Password changes and audio interfaces stay out of reach from the internet.
+
+## Limits worth knowing
+
+- Automatic choices follow measurements and rules, not an ear. Treat them as a starting point.
+- Parts taken out of a finished mix keep traces of the others. The program writes how well the separation went.
+- The preview leaves out limiter, final loudness and reference matching: they are in the rendered file only. Preview saturation is not oversampled, so it can sound harsher than the render.
+- Songs up to 20 minutes.
+- No VST plug-ins.
+
+## Building and tests
+
+```
+docker build --target prove -f motore/Dockerfile -t mixaggio_operaio:prove .
+docker build --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
+docker run --rm --network none --tmpfs /tmp:size=4g -v "$PWD":/app:ro mixaggio_operaio:prove python -m pytest -q -p no:cacheprovider tests/test_mixer.py
+```
+
+`test_api`, `test_archivio`, `test_fuori`, `test_ponte`, `test_schema` and `test_sicurezza` run in `mixaggio_pannello:prove`, the others in `mixaggio_operaio:prove`. Browser tests are in `tests/e2e/` and need Playwright. Code, comments and `INTERFACCE.md` (internal interfaces) are in Italian; `motore/FORMULE.md` holds the formulas shared by the engine and the preview.
+
+## License
+
+**Open source, GPL-3.0-or-later** (see `LICENSE`). Copyright (C) 2026 Mixer contributors. No warranty. Third-party software: `THIRD_PARTY.md`.
+
+**Made with Claude**, Anthropic's AI model.
+
+ASIO is a trademark and software of Steinberg Media Technologies GmbH.

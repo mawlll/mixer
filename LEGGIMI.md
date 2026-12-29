@@ -1,0 +1,79 @@
+# Mixer
+
+Studio di mixaggio, tutto sul tuo computer: niente abbonamenti, niente file mandati fuori. Entrano registrazioni (concerti, prove, tracce separate), escono mix finiti. Può decidere da solo, spiegando ogni scelta, oppure lasciarti toccare ogni parametro.
+
+## Avvio
+Dalla cartella del programma:
+```
+docker compose up -d            accende (riparte da solo insieme a Docker)
+docker compose stop             spegne: il lavoro in corso riprende alla prossima accensione
+docker compose up -d --build    ricostruisce dopo una modifica al codice
+docker compose logs operaio     il registro, se un lavoro va in errore
+```
+Pagina: <http://127.0.0.1:28484>, solo da questo computer.
+
+Il motore usa 4 processori. Per cambiare: `MIXAGGIO_CPU`, numero intero, nel file `.env` (copia di `.env.esempio`), mai oltre quelli che Docker vede, altrimenti non parte.
+
+## Come si usa
+1. **Progetti**: uno per gruppo o disco. Dentro si importano le registrazioni: «Sfoglia il disco», oppure trascinando i file. L'analisi parte da sola.
+2. **Riferimento**: dal menu di una registrazione segna un master in studio. Il mix automatico si avvicina a quel suono.
+3. **Taglia**: apre un concerto o una prova intera e propone dove stanno i brani. Controlla inizio e fine a orecchio: un attacco piano può mancare di una ventina di secondi.
+4. **Brano da più registrazioni** (mixer più registratore in sala): scegli le registrazioni e un tratto. Il programma le mette in pari da solo e dice quanto è sicuro; se non ci riesce lo scrive.
+5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo. «A parole» capisce frasi come «voce più avanti» o «meno bassi».
+6. **Lavorazioni** su una traccia: separa le parti (voce, batteria, basso, altro), pulisci (rumore, ronzio, clic, picchi tagliati), ricava la voce per sottrazione. Nascono tracce nuove, quella di partenza resta.
+7. **Mix automatico**: tre versioni, naturale, calda e moderna, ognuna coi suoi perché.
+8. **Rendi** produce il file vero. **Confronto** fa ascoltare le versioni a volume pari, anche alla cieca.
+9. **Esporta**: WAV 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.
+10. **Registra**: dalle schede audio del computer, una traccia per ingresso, anche ascoltando un mix in cuffia. Serve il ponte (sotto).
+11. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana.
+
+Una registrazione a più canali si divide dal suo menu, «Dividi i canali»; una traccia stereo dal menu nel Banco, «Dividi sinistra e destra».
+
+Ogni salvataggio è una versione nuova: si torna sempre indietro. Quello che cancelli va nel cestino, in Impostazioni.
+
+## Schede audio
+Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma per Windows, da installare una volta:
+```
+powershell -ExecutionPolicy Bypass -File ponte\installa.ps1            installa e accende
+powershell -ExecutionPolicy Bypass -File ponte\installa.ps1 -Avvio     lo accende anche insieme a Windows
+powershell -ExecutionPolicy Bypass -File ponte\installa.ps1 -Togli     lo toglie
+```
+Serve Python 3.11, 3.12, 3.13 o 3.14. Se il produttore della scheda dà un driver ASIO, usa quello; altrimenti WASAPI in esclusiva: ASIO4ALL e simili non servono. Una registrazione resta sul disco finché lo studio non l'ha ricevuta tutta. Il ritardo tolto quando si suona sopra un mix è quello dichiarato dal driver: controllalo a orecchio la prima volta.
+
+## Da internet
+Spento di serie. In `.env`: `COMPOSE_PROFILES=fuori` e `ACCESSO_SITO`, più un tunnel Cloudflare verso `127.0.0.1:10000`. Nome e password si scelgono in Impostazioni, solo dal computer dello studio: finché mancano non entra nessuno. Da internet non si cambiano password e non si accendono i microfoni.
+
+## Dove stanno le cose
+| Cosa | Dove |
+|---|---|
+| Registrazioni originali | cartella `registrazioni`, o quella scelta in `.env`; montata in sola lettura |
+| Copie di lavoro, tracce, mix | volume Docker `mixaggio_audio`, o la cartella scelta in `.env` |
+| Progetti, versioni, parametri | volume Docker `mixaggio_dati` |
+
+Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
+**Copia di sicurezza**: servono tutti e due, i file audio e `mixaggio_dati`. Il programma non la fa da sé. Mai `docker compose down -v`: cancella progetti e versioni.
+
+## Tempi e spazio, misurati con `MIXAGGIO_CPU=12`, senza scheda grafica (con 4 ci vuole di più)
+- Analisi: 10 s per una canzone, 3-4 minuti per un concerto di due ore.
+- Canzone di quasi 4 minuti: separazione in 4 parti 7 minuti, tre mix automatici 36 s, una resa 15-30 s.
+- Spazio: circa 8 GB per un concerto registrato da due apparecchi e tagliato in dieci canzoni.
+
+## Limiti da conoscere
+- Le scelte automatiche seguono misure e regole, non un orecchio. Sono un buon punto di partenza da ascoltare e correggere.
+- Le parti ricavate da una registrazione già mescolata hanno residui delle altre. Accanto alla traccia c'è scritto quanto la separazione è riuscita.
+- Quello che non è stato registrato, o è molto distorto, non si ricostruisce.
+- L'anteprima non applica limiter, volume finale e somiglianza al riferimento: ci sono solo nella resa.
+- La versione «moderna» può schiacciare un brano molto dinamico: in quel caso compare un avviso.
+- L'anteprima della saturazione non è sovracampionata: può suonare più aspra della resa.
+- La separazione aspetta se al computer manca memoria. Dalla pagina Lavori si può premere «Parti comunque».
+- Un file interrotto a metà viene accettato con la durata che ha, con un avviso.
+- Brani fino a 20 minuti, file fino a 4 GB.
+
+## Per chi tocca il codice
+`INTERFACCE.md` ha le firme, `motore/FORMULE.md` le formule comuni a motore e anteprima (se cambia una, cambiano tutti e due e si rilancia `tests/vettori/genera.py`).
+```
+docker build --target prove -f motore/Dockerfile -t mixaggio_operaio:prove .
+docker build --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
+docker run --rm --name mixaggio_prova_x --network none --memory 6g --tmpfs /tmp:size=3g -v "$PWD":/app:ro mixaggio_operaio:prove python -m pytest -q -p no:cacheprovider tests/test_mixer.py
+```
+`test_api.py`, `test_sicurezza.py`, `test_schema.py`, `test_fuori.py`, `test_ponte.py` e `test_archivio.py` girano con `mixaggio_pannello:prove`. Prove col browser in `tests/e2e/`: serve Playwright, indicato con la variabile `PLAYWRIGHT` (il progetto non ne ha uno suo).

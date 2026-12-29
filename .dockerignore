@@ -1,0 +1,15 @@
+.codegraph/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+node_modules/
+data/
+graphify-out/
+.git/
+tests/
+*.md
+ponte/
+sito/
+registrazioni/

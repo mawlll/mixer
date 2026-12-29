@@ -1,0 +1,555 @@
+"""Ponte fra le schede audio di Windows e lo studio.
+
+I contenitori non vedono le schede: questo programma gira su Windows, apre la scheda (ASIO se il produttore dà il driver,
+altrimenti WASAPI in esclusiva) e si collega al pannello. Non apre porte: è lui che chiede ogni volta se c'è qualcosa da fare.
+Registra tutti gli ingressi scelti in un WAV a 24 bit solo, mentre può far sentire un mix già reso.
+La registrazione resta in `registrazioni/` finché il pannello non dice di averla tutta.
+
+    python ponte.py [--studio http://127.0.0.1:28484] [--elenco]
+"""
+import argparse
+import http.client
+import json
+import os
+import queue
+import re
+import struct
+import sys
+import threading
+import time
+from array import array
+from collections import deque
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+os.environ.setdefault("SD_ENABLE_ASIO", "1")        # va detto prima di importare: sceglie la PortAudio con ASIO dentro
+import sounddevice as sd  # noqa: E402
+
+VERSIONE = 1
+QUI = Path(__file__).resolve().parent
+REGISTRAZIONI = Path(os.environ.get("PONTE_REGISTRAZIONI", QUI / "registrazioni"))
+PEZZO = 8 * 1024 * 1024
+FREQUENZE = (44100, 48000, 88200, 96000, 192000)
+MODI = {"ASIO": 0, "Windows WASAPI": 1, "Windows WDM-KS": 2}      # MME e DirectSound ricampionano di nascosto: restano fuori
+if sys.platform != "win32":
+    MODI = {"ASIO": 0, "ALSA": 1, "Core Audio": 1}
+
+
+class Guasto(Exception):
+    """Errore da mostrare così com'è."""
+
+
+def wasapi_esclusiva():
+    """In esclusiva si legge a sondaggio, non a eventi: con gli eventi certi driver (visto su un ingresso integrato) ridanno pacchetti
+    già dati, e la registrazione esce lunga una volta e mezza. sounddevice non ha l'opzione: si accende il bit di PortAudio."""
+    s = sd.WasapiSettings(exclusive=True)
+    s._streaminfo.flags |= 1 << 3           # paWinWasapiPolling
+    return s
+
+
+# ------------------------------------------------------------------------------------------- pannello
+class Studio:
+    def __init__(self, indirizzo: str):
+        u = urlsplit(indirizzo)
+        if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost"):
+            raise SystemExit("il ponte parla solo con lo studio su questo computer")
+        self.dove = (u.hostname, u.port or 80)
+
+    def chiedi(self, metodo: str, via: str, corpo=None, tipo="application/json", attesa=15):
+        c = http.client.HTTPConnection(*self.dove, timeout=attesa)
+        try:
+            dati = json.dumps(corpo).encode() if tipo == "application/json" and corpo is not None else corpo
+            c.request(metodo, "/api" + via, dati, {"Content-Type": tipo} if dati is not None else {})
+            r = c.getresponse()
+            testo = r.read()
+        finally:
+            c.close()
+        d = json.loads(testo)
+        if r.status >= 400 and r.status != 409:
+            raise Guasto(d.get("errore", f"risposta {r.status}"))
+        return r.status, d
+
+    def scarica(self, via: str, dove: Path):
+        c = http.client.HTTPConnection(*self.dove, timeout=60)
+        try:
+            c.request("GET", "/api" + via)
+            r = c.getresponse()
+            if r.status != 200:
+                raise Guasto("il mix da ascoltare non si trova")
+            with open(dove, "wb") as f:
+                while b := r.read(1 << 20):
+                    f.write(b)
+        finally:
+            c.close()
+
+    def manda(self, f: Path, progetto: int, nome: str, avanza) -> None:
+        """A pezzi; se cade la linea si riparte da quello che il pannello ha davvero."""
+        totale, offset, uid = f.stat().st_size, 0, 0
+        with open(f, "rb") as x:
+            for _ in range(200_000):
+                x.seek(offset)
+                via = f"/progetti/{progetto}/carica?nome={quote(nome)}&totale={totale}&offset={offset}" + (f"&id={uid}" if uid else "")
+                _, d = self.chiedi("POST", via, x.read(PEZZO), "application/octet-stream", 120)
+                if d.get("sorgente"):
+                    return
+                if "ricevuti" not in d:
+                    raise Guasto(d.get("errore", "invio non riuscito"))
+                offset, uid = d["ricevuti"], d.get("caricamento_id", uid)
+                avanza(offset / totale)
+        raise Guasto("invio non riuscito")
+
+
+# ------------------------------------------------------------------------------------------- schede
+def _freq_buone(i: int, d: dict, modo: str) -> list[int]:
+    buone = []
+    for f in FREQUENZE:
+        try:
+            extra = wasapi_esclusiva() if modo == "Windows WASAPI" else None
+            if d["max_input_channels"]:
+                sd.check_input_settings(i, d["max_input_channels"], "int24", extra, f)
+            else:
+                sd.check_output_settings(i, d["max_output_channels"], "int24", extra, f)
+            buone.append(f)
+        except Exception:
+            pass
+    return buone
+
+
+def schede() -> list[dict]:
+    """Riletto da capo: PortAudio vede solo le schede che c'erano all'avvio."""
+    sd._terminate()
+    sd._initialize()
+    fuori, modi = [], [x["name"] for x in sd.query_hostapis()]
+    for i, d in enumerate(sd.query_devices()):
+        modo = modi[d["hostapi"]]
+        if modo not in MODI or modo == "Windows WDM-KS" or not (d["max_input_channels"] or d["max_output_channels"]):
+            continue
+        freq = [int(d["default_samplerate"])] if modo == "ASIO" else _freq_buone(i, d, modo)     # sondare un ASIO lo apre: non si fa
+        fuori.append({"id": i, "nome": str(d["name"])[:120], "modo": "WASAPI" if modo == "Windows WASAPI" else modo, "ingressi": min(64, d["max_input_channels"]),
+                      "uscite": min(64, d["max_output_channels"]), "freq": sorted({*freq, *(FREQUENZE if modo == "ASIO" else ())}), "freq_propria": int(d["default_samplerate"])})
+    return sorted(fuori, key=lambda s: (s["modo"] != "ASIO", s["nome"].lower()))
+
+
+# ------------------------------------------------------------------------------------------- WAV
+class Wav24:
+    """WAV a 24 bit che diventa RF64 da solo se supera i 4 GB. L'intestazione è giusta anche se salta la corrente."""
+
+    def __init__(self, f: Path, canali: int, freq: int):
+        self.f, self.canali, self.freq, self.byte, self.segnati = open(f, "wb"), canali, freq, 0, 0
+        self.testata()
+
+    def testata(self):
+        blocco = self.canali * 3
+        grande = self.byte + 72 >= 2 ** 32
+        g = (1 << 32) - 1
+        self.f.seek(0)
+        self.f.write((b"RF64" if grande else b"RIFF") + struct.pack("<I", g if grande else self.byte + 72) + b"WAVE")
+        self.f.write(b"ds64" + struct.pack("<IQQQI", 28, self.byte + 72, self.byte, self.byte // blocco, 0) if grande else b"JUNK" + struct.pack("<I", 28) + bytes(28))
+        self.f.write(b"fmt " + struct.pack("<IHHIIHH", 16, 1, self.canali, self.freq, self.freq * blocco, blocco, 24))
+        self.f.write(b"data" + struct.pack("<I", g if grande else self.byte))
+        self.f.seek(0, 2)
+
+    def scrivi(self, dati):
+        self.f.write(dati)
+        self.byte += len(dati)
+        if self.byte - self.segnati > 32 * 1024 * 1024:
+            self.metti_al_sicuro()
+
+    def metti_al_sicuro(self):
+        self.testata()
+        self.f.flush()
+        os.fsync(self.f.fileno())
+        self.segnati = self.byte
+
+    def chiudi(self):
+        if self.byte % 2:
+            self.f.write(b"\0")
+        self.metti_al_sicuro()
+        self.f.close()
+
+
+class Base:
+    """Il mix da ascoltare mentre si registra: WAV 16, 24 o 32 float, mono o stereo."""
+
+    def __init__(self, f: Path):
+        self.f = open(f, "rb")
+        try:
+            self._apri()
+        except (struct.error, Guasto):
+            self.f.close()
+            raise Guasto("questo mix non è un WAV che il ponte sa suonare")
+
+    def _apri(self):
+        testa = self.f.read(12)
+        if testa[:4] not in (b"RIFF", b"RF64") or testa[8:] != b"WAVE":
+            raise Guasto("")
+        while True:
+            nome, n = struct.unpack("<4sI", self.f.read(8))
+            if nome == b"data":
+                break
+            d = self.f.read(n + n % 2)
+            if nome == b"fmt ":
+                tag, self.canali, self.freq, _, self.passo, bit = struct.unpack("<HHIIHH", d[:16])
+                if tag == 0xFFFE:
+                    tag = struct.unpack("<H", d[24:26])[0]
+                self.tipo = {(1, 16): "int16", (1, 24): "int24", (3, 32): "float32"}.get((tag, bit))
+        if not self.tipo or self.canali not in (1, 2):
+            raise Guasto("")
+
+    def leggi(self, campioni: int) -> bytes:
+        return self.f.read(campioni * self.passo)
+
+    def chiudi(self):
+        self.f.close()
+
+
+def solo(dati: bytes, canali: int, quali: list[int]) -> bytes:
+    """Dai canali intrecciati a 24 bit tiene solo quelli chiesti (da 0), nell'ordine chiesto."""
+    if quali == list(range(canali)):
+        return bytes(dati)
+    campioni, dentro, m = len(dati) // (canali * 3), canali * 3, len(quali) * 3
+    fuori = bytearray(campioni * m)
+    for j, c in enumerate(quali):
+        for b in range(3):
+            fuori[j * 3 + b::m] = dati[c * 3 + b::dentro]
+    return bytes(fuori)
+
+
+def picchi(dati: bytes, canali: int) -> list[float]:
+    fuori, passo = [], canali * 3
+    for c in range(canali):
+        x = bytearray(len(dati) // passo * 2)
+        x[0::2], x[1::2] = dati[c * 3 + 1::passo], dati[c * 3 + 2::passo]
+        a = array("h", bytes(x))
+        if sys.byteorder == "big":
+            a.byteswap()
+        fuori.append(max(max(a), -min(a)) / 32768 if a else 0.0)
+    return fuori
+
+
+# ------------------------------------------------------------------------------------------- presa
+class Presa:
+    """Una registrazione, o il solo ascolto dei livelli (`prova`: non scrive niente)."""
+
+    def __init__(self, c: dict, elenco: list[dict], base: Base | None, dove: Path | None):
+        s = next((x for x in elenco if x["id"] == c["scheda"]), None)
+        if not s:
+            raise Guasto("questa scheda non c'è più: aggiorna l'elenco")
+        self.quali = [x - 1 for x in c["canali"]]
+        if not self.quali or min(self.quali) < 0 or max(self.quali) >= s["ingressi"]:
+            raise Guasto("ingressi non validi per questa scheda")
+        self.freq, self.base, self.c, self.dove = base.freq if base else c["freq"], base, c, dove
+        self.livelli, self.persi, self.campioni, self.guasto, self.inizio = [0.0] * len(self.quali), 0, 0, None, time.time()
+        self.fila, self.fine_base = queue.Queue(maxsize=4000), False
+        self.pronta = queue.Queue(maxsize=64)
+        self.arrivati, self.contati, self.orologio, self.sbagliata = 0, 0, deque(maxlen=8), False
+        asio, wasapi = s["modo"] == "ASIO", s["modo"] == "WASAPI"
+        self.sporchi = self.freq // 50 if wasapi else 0         # i primi 10 ms possono essere rumore a tutto volume: silenzio, senza spostare il resto
+        extra = None
+        if asio:
+            extra = sd.AsioSettings(channel_selectors=self.quali)
+            self.aperti, self.tieni = len(self.quali), list(range(len(self.quali)))
+        else:
+            # in esclusiva molte schede accettano solo il numero di canali che hanno
+            self.aperti, self.tieni = s["ingressi"], self.quali
+            extra = wasapi_esclusiva() if wasapi else None
+        opzioni = {"samplerate": self.freq, "latency": "low", "callback": self._giro}
+        try:
+            if base:
+                u = next((x for x in elenco if x["id"] == c.get("uscita", s["id"])), None)
+                if not u or u["uscite"] < base.canali or u["modo"] != s["modo"] or (asio and u["id"] != s["id"]):
+                    raise Guasto("per ascoltare il mix serve un'uscita dello stesso tipo (con ASIO, della stessa scheda)")
+                esce = sd.AsioSettings(channel_selectors=list(range(base.canali))) if asio else extra
+                self.flusso = sd.RawStream(device=(s["id"], u["id"]), channels=(self.aperti, base.canali), dtype=("int24", base.tipo), extra_settings=(extra, esce), **opzioni)
+                self.salta = round(sum(self.flusso.latency) * self.freq)       # quanto dichiara il driver: si toglie dall'inizio
+            else:
+                self.flusso = sd.RawInputStream(device=s["id"], channels=self.aperti, dtype="int24", extra_settings=extra, **opzioni)
+                self.salta = 0
+        except sd.PortAudioError as e:
+            raise Guasto(spiega(e, self.freq))
+        self.ritardo = self.salta
+        self.wav = Wav24(dove, len(self.quali), self.freq) if dove else None
+        self.va = True
+        self.fili = [threading.Thread(target=self._scrivi)]
+        if base:
+            self._riempi(32)
+            self.fili.append(threading.Thread(target=self._leggi_base))
+        for f in self.fili:
+            f.start()
+        try:
+            self.flusso.start()
+        except sd.PortAudioError as e:
+            self.ferma()
+            raise Guasto(spiega(e, self.freq))
+
+    # nel filo della scheda: niente disco, niente attese
+    def _giro(self, *a):
+        dentro, stato = a[0], a[-1]
+        ora = time.perf_counter()               # qui e non mentre si scrive: un disco lento non deve sembrare una scheda veloce
+        if not self.orologio or ora - self.orologio[-1][0] >= 1:
+            self.orologio.append((ora, self.contati))
+        self.contati += a[-3]
+        self.blocco = a[-3]
+        if len(a) == 5:
+            self._suona(a[1])
+        if stato.input_overflow:
+            self.persi += 1
+        try:
+            self.fila.put_nowait(bytes(dentro))
+        except queue.Full:
+            self.persi += 1
+
+    def _suona(self, esce):
+        n, i = len(esce), 0
+        while i < n:
+            if not getattr(self, "resto", b""):
+                try:
+                    self.resto = self.pronta.get_nowait()
+                except queue.Empty:
+                    esce[i:n] = bytes(n - i)
+                    return
+            m = min(n - i, len(self.resto))
+            esce[i:i + m] = self.resto[:m]
+            self.resto = self.resto[m:]
+            i += m
+
+    def _riempi(self, quanti):
+        for _ in range(quanti):
+            d = self.base.leggi(4096)
+            if not d:
+                self.fine_base = True
+                return
+            self.pronta.put(d)
+
+    def _leggi_base(self):
+        while self.va and not self.fine_base:
+            if self.pronta.qsize() < 48:
+                self._riempi(1)
+            else:
+                time.sleep(0.02)
+
+    def _scrivi(self):
+        while True:
+            d = self.fila.get()
+            if d is None:
+                return
+            if self.guasto:
+                continue
+            try:
+                if self.sporchi and self.arrivati < self.sporchi:
+                    n = min(len(d), (self.sporchi - self.arrivati) * self.aperti * 3)
+                    d = bytes(n) + d[n:]
+                self.arrivati += len(d) // (self.aperti * 3)
+                if self.troppo_veloce():
+                    self.sbagliata = True
+                    self.guasto = "la scheda manda l'audio a velocità sbagliata, la registrazione non è buona: prova un altro ingresso o il driver ASIO del produttore"
+                    continue
+                d = solo(d, self.aperti, self.tieni)
+                for i, p in enumerate(picchi(d, len(self.quali))):
+                    self.livelli[i] = max(self.livelli[i], p)
+                passo = len(self.quali) * 3
+                if self.salta:
+                    n = min(self.salta, len(d) // passo)
+                    self.salta -= n
+                    d = d[n * passo:]
+                if self.wav:
+                    self.wav.scrivi(d)
+                self.campioni += len(d) // passo
+            except OSError as e:
+                self.guasto = f"il disco non scrive: {e.strerror}"
+
+    def troppo_veloce(self) -> bool:
+        """Più audio del tempo passato: il driver ripete pezzi. Un intoppo del computer può solo dare il contrario."""
+        if len(self.orologio) < 3:
+            return False
+        (t0, n0), (t1, n1) = self.orologio[0], self.orologio[-1]        # gli ultimi secondi: vale anche se comincia dopo un'ora
+        return (n1 - n0 - 2 * self.blocco) / self.freq > (t1 - t0) * 1.05 + 0.2
+
+    def prendi_livelli(self) -> list[float]:
+        fuori, self.livelli = self.livelli, [0.0] * len(self.quali)
+        return [round(x, 5) for x in fuori]
+
+    def ferma(self):
+        self.va = False
+        try:
+            self.flusso.stop()
+            self.flusso.close()
+        except sd.PortAudioError as e:
+            self.guasto = self.guasto or spiega(e, self.freq)
+        self.fila.put(None)
+        for f in self.fili:
+            f.join()
+        if self.base:
+            self.base.chiudi()
+        if self.wav:
+            self.wav.chiudi()
+
+
+def spiega(e: Exception, freq: int) -> str:
+    t = str(e)
+    if "nvalid sample rate" in t or "AUDCLNT_E_UNSUPPORTED_FORMAT" in t:
+        return f"la scheda non accetta {freq} Hz con questi ingressi: prova un'altra frequenza"
+    if "Device unavailable" in t or "DEVICE_IN_USE" in t:
+        return "la scheda è occupata da un altro programma: chiudilo e riprova"
+    if "Unanticipated host error" in t and "denied" in t.lower():
+        return "Windows non lascia usare il microfono: Impostazioni, Privacy, Microfono, app desktop"
+    return "la scheda non si apre: " + re.sub(r"[^\x20-\x7e]", " ", t)[:160]
+
+
+# ------------------------------------------------------------------------------------------- giro
+class Ponte:
+    def __init__(self, studio: Studio):
+        self.studio, self.schede, self.presa, self.nota, self.errore = studio, schede(), None, "", None
+        self.invio: dict | None = None
+        self.fatto = 0          # ultimo comando eseguito
+        REGISTRAZIONI.mkdir(parents=True, exist_ok=True)
+
+    def stato(self) -> dict:
+        p = self.presa
+        s = {"versione": VERSIONE, "schede": self.schede, "fatto": self.fatto, "errore": self.errore, "invio": self.invio, "presa": None,
+             "ferme": sorted(x.name for x in REGISTRAZIONI.glob("*.json"))[:50]}
+        if p:
+            s["presa"] = {"registra": p.wav is not None, "secondi": round(p.campioni / p.freq, 2), "freq": p.freq, "canali": [x + 1 for x in p.quali], "livelli": p.prendi_livelli(),
+                          "persi": p.persi, "ritardo_ms": round(p.ritardo / p.freq * 1000, 1), "base_finita": p.fine_base, "guasto": p.guasto}
+        return s
+
+    def giro(self) -> float:
+        """Un colloquio col pannello. Torna quanto aspettare prima del prossimo."""
+        _, d = self.studio.chiedi("POST", "/ponte/battito", self.stato())
+        c = d.get("comando")
+        if c and c["id"] != self.fatto:
+            self.errore = None
+            try:
+                self.esegui(c)
+            except Guasto as e:
+                self.errore = str(e)
+            except Exception as e:                      # un comando rotto non spegne il ponte
+                self.errore = f"non riuscito: {type(e).__name__}"
+                print(f"errore: {type(e).__name__}: {e}", file=sys.stderr)
+            self.fatto = c["id"]
+            return 0
+        if self.presa and self.presa.guasto:
+            self.errore = self.presa.guasto
+            if self.presa.sbagliata and self.presa.dove:        # arriva nel progetto, ma si riconosce
+                j = self.presa.dove.with_suffix(".json")
+                d = json.loads(j.read_text("utf-8"))
+                j.write_text(json.dumps({**d, "nome": d["nome"] + " (velocità sbagliata)"}), "utf-8")
+            self.ferma()
+        return 0.1 if self.presa else 0.5
+
+    def esegui(self, c: dict):
+        a = c["azione"]
+        if a == "ferma":
+            self.ferma()
+        elif a == "aggiorna":
+            if self.presa:
+                raise Guasto("prima ferma la registrazione")
+            self.schede = schede()
+        elif a in ("prova", "registra"):
+            self.ferma()
+            base = dove = None
+            nome = time.strftime("%Y%m%d_%H%M%S")
+            if a == "registra":
+                dove = REGISTRAZIONI / f"{nome}.wav"
+                if c.get("resa_id"):
+                    f = REGISTRAZIONI / "ascolto.tmp"
+                    self.studio.scarica(f"/rese/{int(c['resa_id'])}/audio", f)
+                    base = Base(f)
+            try:
+                self.presa = Presa(c, self.schede, base, dove)
+            except BaseException:
+                if base:
+                    base.chiudi()
+                raise
+            if dove:
+                self._scheda(dove, c)
+        elif a == "rimanda":
+            self.manda_ferme()
+        else:
+            raise Guasto("comando sconosciuto: aggiorna il ponte")
+
+    @staticmethod
+    def _scheda(dove: Path, c: dict):
+        # accanto al WAV: a chi va mandato, anche se il ponte si spegne prima
+        dove.with_suffix(".json").write_text(json.dumps({"progetto_id": int(c["progetto_id"]), "nome": c["nome"]}), "utf-8")
+
+    def ferma(self):
+        p, self.presa = self.presa, None
+        if p:
+            p.ferma()
+            if p.wav:
+                self.manda_ferme()
+
+    def manda_ferme(self):
+        if not (self.invio and self.invio["frazione"] < 1):
+            self.invio = {"nome": "", "frazione": 0.0}
+            threading.Thread(target=self._manda, daemon=True).start()
+
+    def _manda(self):
+        try:
+            for j in sorted(REGISTRAZIONI.glob("*.json")):
+                f = j.with_suffix(".wav")
+                if self.presa and self.presa.dove == f:
+                    continue
+                d = json.loads(j.read_text("utf-8"))
+                if not f.is_file() or f.stat().st_size <= 80:
+                    j.unlink()
+                    f.unlink(missing_ok=True)
+                    continue
+                self.invio = {"nome": d["nome"], "frazione": 0.0}
+                self.studio.manda(f, d["progetto_id"], d["nome"] + ".wav", lambda x: self.invio.update(frazione=min(x, 0.999)))
+                j.unlink()          # solo adesso: il pannello ha detto di avere tutto il file
+                f.unlink()
+        except (Guasto, OSError, ValueError, http.client.HTTPException) as e:
+            self.errore = f"invio non riuscito, la registrazione resta sul computer: {e}"
+        self.invio = {"nome": self.invio["nome"], "frazione": 1.0}
+
+
+def una_copia_sola():
+    """Due ponti si ruberebbero i comandi."""
+    REGISTRAZIONI.mkdir(parents=True, exist_ok=True)
+    f = open(REGISTRAZIONI / "ponte.lock", "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("il ponte è già acceso")
+    return f
+
+
+def main():
+    a = argparse.ArgumentParser(description="Collega le schede audio di questo computer allo studio.")
+    a.add_argument("--studio", default="http://127.0.0.1:28484")
+    a.add_argument("--elenco", action="store_true", help="mostra le schede e finisce")
+    o = a.parse_args()
+    if o.elenco:
+        for s in schede():
+            print(f"{s['modo']:7} {s['nome']}: {s['ingressi']} ingressi, {s['uscite']} uscite, {', '.join(map(str, s['freq'])) or 'nessuna frequenza in esclusiva'}")
+        return
+    blocco = una_copia_sola()
+    p, perso = Ponte(Studio(o.studio)), False
+    print(f"Ponte acceso: {len(p.schede)} schede. Si chiude con Ctrl+C.", flush=True)
+    try:
+        while True:
+            try:
+                attesa, perso = p.giro(), False
+            except (OSError, ValueError, http.client.HTTPException, Guasto) as e:
+                if not perso:
+                    print(f"studio non raggiungibile, riprovo: {type(e).__name__}", flush=True)
+                attesa, perso = 1, True                 # la registrazione in corso va avanti lo stesso
+            time.sleep(attesa)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if p.presa:
+            p.presa.ferma()             # il file resta in registrazioni/ e parte con «Rimanda»
+        blocco.close()
+
+
+if __name__ == "__main__":
+    main()

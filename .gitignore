@@ -1,0 +1,16 @@
+.codegraph/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+node_modules/
+data/
+graphify-out/
+tests/e2e/schermate/
+ponte/.venv/
+ponte/registrazioni/
+# solo di questo computer
+docker-compose.override.yml
+registrazioni/*
+!registrazioni/.gitkeep
