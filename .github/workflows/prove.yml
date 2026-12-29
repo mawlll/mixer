@@ -10,7 +10,7 @@ permissions:
   contents: read
 concurrency:
   group: prove-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   studio:
@@ -19,13 +19,14 @@ jobs:
       matrix:
         include:
           - {nome: Linux con Docker, macchina: ubuntu-24.04, compose: docker compose, motore: docker}
-          - {nome: Linux con Podman, macchina: ubuntu-24.04, compose: podman-compose, motore: podman}
+          - {nome: Linux con Podman, macchina: ubuntu-26.04, compose: podman-compose, motore: podman}
           - {nome: Mac Intel con Docker, macchina: macos-15-intel, compose: docker compose, motore: docker}
     name: studio, ${{ matrix.nome }}
     runs-on: ${{ matrix.macchina }}
     timeout-minutes: 90
     env:
       COMPOSE: ${{ matrix.compose }}
+      BUILDAH_FORMAT: docker          # senza, Podman lascia fuori il controllo di salute
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: {persist-credentials: false}
@@ -71,8 +72,9 @@ jobs:
       - name: Scheda ad anello (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q && sudo apt-get install -yq libportaudio2 linux-modules-extra-$(uname -r)
-          sudo modprobe snd-aloop && sudo chmod a+rw /dev/snd/*
+          sudo apt-get update -q && sudo apt-get install -yq libportaudio2
+          sudo modprobe snd-aloop || { apt-cache search linux-modules | grep "$(uname -r)"; sudo apt-get install -yq "linux-modules-extra-$(uname -r | sed 's/-azure//')-azure" || true; sudo modprobe snd-aloop; }
+          sudo chmod a+rw /dev/snd/*
       - name: Scheda ad anello (Mac)
         if: runner.os == 'macOS'
         run: |

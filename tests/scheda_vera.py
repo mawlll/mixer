@@ -32,6 +32,15 @@ x = [int.from_bytes(dati[i:i + 3], "little", signed=True) / 2 ** 23 for i in ran
 print(f"{len(x) / FS:.2f} s, buchi {p.persi}, buchi del mix {p.buchi_mix}, ritardo dichiarato {p.ritardo / FS * 1000:.1f} ms")
 inizio = next((i for i, y in enumerate(x) if abs(y) > A / 10), None)
 assert inizio is not None, "l'ingresso è rimasto muto"
+muti, da = [], None                     # buchi dentro il tono: silenzio per almeno 1 ms
+for i in range(inizio, len(x)):
+    if abs(x[i]) > 1e-4:
+        if da is not None and i - da >= FS // 1000:
+            muti.append((round(da / FS, 3), round((i - da) / FS * 1000, 1)))
+        da = None
+    elif da is None:
+        da = i
+print("silenzi dentro il tono (secondo, ms):", muti or "nessuno")
 tono = x[inizio + FS // 2:inizio + FS // 2 + 2 * FS]
 hz, picco = sum(a < 0 <= b for a, b in zip(tono, tono[1:])) / 2, max(map(abs, tono))
 print(f"tono a {hz:.1f} Hz, picco {picco:.3f} (atteso {A}), spostato di {(inizio - FS) / FS * 1000:+.1f} ms")
