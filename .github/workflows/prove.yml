@@ -1,4 +1,4 @@
-# Prove su macchine pulite di GitHub: Linux con Docker, Linux con Podman, Mac Intel con Docker (Colima), ponte con una scheda ad anello.
+# Prove su macchine pulite di GitHub: Linux con Docker, Linux con Podman, Mac Intel con Docker, ponte con una scheda ad anello.
 name: prove
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
         include:
           - {nome: Linux con Docker, macchina: ubuntu-24.04, compose: docker compose, motore: docker}
           - {nome: Linux con Podman, macchina: ubuntu-26.04, compose: podman-compose, motore: podman}
-          - {nome: Mac Intel con Docker, macchina: macos-15-intel, compose: docker compose, motore: docker}
+          - {nome: Mac Intel con Docker, macchina: macos-26-intel, compose: docker compose, motore: docker}
     name: studio, ${{ matrix.nome }}
     runs-on: ${{ matrix.macchina }}
     timeout-minutes: 90
@@ -32,12 +32,12 @@ jobs:
         with: {persist-credentials: false}
       - if: matrix.motore == 'podman'
         run: pipx install podman-compose==1.6.0 && podman --version && podman-compose --version
+      # sui Mac con processore Apple le macchine di GitHub non possono accendere Docker: qui si prova solo Intel
       - if: runner.os == 'macOS'
-        run: |
-          brew install --quiet colima docker docker-compose docker-buildx
-          mkdir -p ~/.docker && echo "{\"cliPluginsExtraDirs\": [\"$(brew --prefix)/lib/docker/cli-plugins\"]}" > ~/.docker/config.json
-          colima start --cpu 4 --memory 10 --disk 40
-          docker version
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833  # v5.8.0
+        env: {LIMA_START_ARGS: --cpus 4 --memory 10}
+      - if: runner.os == 'macOS'
+        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a  # v2.4.0
       - name: Costruisci
         run: $COMPOSE build
       - name: Accendi

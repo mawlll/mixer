@@ -96,11 +96,11 @@ test("invio: file vuoto rifiutato senza Riprendi; stesso nome ma file diverso no
 test("lavoro in corso: a 390 px niente scorrimento laterale, e il fuoco resta dov'era", async () => {
   const p = await pagina(b, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }); await p.vai("progetto/1");
   const tasto = p.locator('[aria-label^="Altro per"]').first(); await tasto.focus(); const nome = await tasto.getAttribute("aria-label");
+  await p.evaluate(() => { window.__visto = window.__largo = 0; new MutationObserver(() => { __visto ||= !!document.querySelector(".testata .lavori-ora")?.textContent; __largo = Math.max(__largo, document.documentElement.scrollWidth); }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); });
   const s = (await api("/progetti/1/sorgenti"))[0].id; for (let i = 0; i < 2; i++) { await api("/lavori", "POST", { tipo: "trova_brani", sorgente_id: s }); await p.waitForTimeout(150); }
-  let largo = 0, visto = false;
-  while ((await api("/lavori?aperti=1")).length) { const [w, l] = await p.evaluate(() => [document.documentElement.scrollWidth, document.querySelector(".testata .lavori-ora")?.textContent ?? ""]); largo = Math.max(largo, w); visto ||= !!l; }
+  await lavoriFiniti();
   await p.waitForTimeout(500);
-  assert.ok(visto, "la testata mostra il lavoro"); assert.ok(largo <= 390, `larga ${largo}`);
+  const [visto, largo] = await p.evaluate(() => [window.__visto, window.__largo]); assert.ok(visto, "la testata mostra il lavoro"); assert.ok(largo <= 390, `larga ${largo}`);
   assert.equal(await p.evaluate(() => document.activeElement.getAttribute("aria-label")), nome);
   puliti(p); await p.context().close();
 });

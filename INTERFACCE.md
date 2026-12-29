@@ -160,7 +160,7 @@ Coefficiente `c(ms) = exp(-1/(ms*0.001*fs))`. dB di un'ampiezza: `20*log10(max(a
 mulberry32(a): a=(a+0x6D2B79F5)|0; t=imul(a^a>>>15,1|a); t=t+imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296
 ```
 **Eco** (`D=round(tempo_ms*48)`, `f` = passa basso 12 dB/ott a `lpf_hz`): `e[n]=f(w[n-D])`, `w = ingresso + ripetizioni*e`, uscita `e*livello`. Ping-pong: ingresso `(L+R)/2` solo in `wL`; `wR = ` `eL` (senza attenuazione), `wL = ingresso + ripetizioni*eR`. (Nel browser un anello non scende sotto 128 campioni.)
-**Master**: eq · compressore · saturazione · larghezza · mono_sotto_hz (0 = spento; passa alto 24 dB/ott sul solo S) · abbina (curva misurata sul mix PRIMA dell'eq del master, così il carattere resta) · volume verso `lufs` · limiter. Anteprima: niente abbina, LUFS né picco vero.
+**Master**: eq · compressore · saturazione · larghezza · mono_sotto_hz (0 = spento; passa alto 24 dB/ott sul solo S) · abbina (curva misurata sul mix PRIMA dell'eq del master, così il carattere resta) · volume verso `lufs` · limiter. Anteprima: niente abbina, LUFS né picco vero. Il limiter ha due strade: i picchi rilasciano col tempo scelto; i gravi (sotto 500 Hz circa) sono tenuti 1000 campioni (21 ms), così il guadagno non ondeggia con le onde di un basso.
 Durata della resa: brano + coda (massimo 3 s, finché supera −60 dBFS).
 
 ## 3. `motore/` (firme)
@@ -193,6 +193,7 @@ masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, avanza=
 abbina(audio, riferimento: Path, intensita: float) -> np.ndarray
 limiter(x, tetto_db: float, rilascio_ms: float) -> tuple[np.ndarray, float]     # picco vero 4x; (audio, riduzione massima dB)
 misura(audio: np.ndarray) -> dict                  # misure della resa, §4
+picco_vero_pezzi(pezzi: Iterable[np.ndarray]) -> float     # come picco_vero, ma di un file letto a pezzi: pezzi (tranne l'ultimo) di almeno 98 campioni
 
 # analisi.py
 analizza(percorso: Path, *, avanza=muto) -> dict   # §4, a blocchi: regge 3 ore
@@ -250,17 +251,17 @@ lavoro_riparte(id)
 ## 4. Formati dei dati
 **analisi della sorgente** (`sorgente.analisi`)
 ```json
-{"v":1,"lufs":-18.2,"lra":7.1,"picco_db":-0.1,"picco_vero_db":0.3,"rms_db":-20.4,"cresta_db":20.3,"correlazione":0.72,
+{"v":1,"lufs":-18.2,"lra":7.1,"picco_db":-0.1,"picco_vero_db":0.3,"rms_db":-20.4,"cresta_db":20.3,"correlazione":0.72,"sbilancio_db":0.4,
  "clipping":{"campioni":812,"tratti":95,"gravita":"nessuno|lieve|forte","secondi":[12.3]},
  "ronzio":{"presente":true,"freq":50,"sporgenza_db":14.2},
  "rumore":{"fondo_db":-61.0,"rapporto_db":42.0},
  "spettro":{"freq":[20,25],"db":[-60.1,-55.0]},
  "avvisi":[{"livello":"info|attenzione|grave","testo":"..."}]}
 ```
-`lufs`, `lra`, `correlazione` possono essere `null` (silenzio, mono). `secondi`: al massimo 50.
+`lufs`, `lra`, `correlazione`, `sbilancio_db` possono essere `null` (silenzio, mono). `sbilancio_db` = quanto il sinistro è più forte del destro (energia media, dB); solo file a 2 canali, manca nelle analisi vecchie. Oltre 3 dB avviso «attenzione», oltre 30 «grave» (canale muto): soglie non tarate su registrazioni vere, e niente viene corretto. `secondi`: al massimo 50.
 **dettagli di traccia**: `{"lufs","picco_db","rms_db","cresta_db","correlazione","spettro"}` più, secondo l'origine:
 `"separazione":{"modello","residuo_db"}` · `"pulizia":{"passi":[{"cosa","testo","valore"}]}` · `"sottrazione":{"credibile":bool,"fiducia":0..1,"scarto_s","deriva_ppm","guadagno_db","residuo_db","testo"}`.
-**allineamento del brano** (o `null`): `{"riferimento_id": sorgente, "voci":[{"sorgente_id","scarto_s","deriva_ppm","fiducia","applicato":bool,"testo"}]}`.
+**allineamento del brano** (o `null`): `{"riferimento_id": sorgente, "voci":[{"sorgente_id","scarto_s","deriva_ppm","fiducia","applicato":bool,"polarita":1|-1,"testo"}]}`. `polarita` -1 = l'onda sembra rovesciata rispetto al riferimento (almeno 3 punti netti, 80% d'accordo): solo un avviso nel `testo`, l'audio non si tocca. Nei brani creati prima il campo manca.
 **proposte di brani** (`risultato` di `trova_brani`, `archivio.proposte`): `{"proposte":[{"da","a","durata_s","tipo":"brano|spezzone|parlato","fiducia":0..1,"lufs","perche"}],"curva":{"passo_s":1.0,"db":[...]}}`, in ordine di tempo, senza sovrapposizioni.
 **motivi**: `[{"traccia":12|"voci"|"batteria"|"strumenti"|"riverbero"|"eco"|"master","cosa":"Taglia bassi","campo":"tracce.12.hpf.freq","valore":95.0,"unita":"Hz","perche":"frase intera in italiano","misura":{"nome":"energia sotto 80 Hz","valore":-18.3,"unita":"dB"}|null}]`.
 **misure della resa**: `{"lufs","lra","picco_vero_db","picco_db","cresta_db","correlazione","guadagno_db","riduzione_limiter_db","riduzioni":{"12":4.2,"voci":1.0,"master":2.1},"avvisi":[{"livello","testo"}]}`.
@@ -280,10 +281,12 @@ Dopo separa/pulisci/sottrai le versioni vecchie non cambiano (tracce nuove mute)
 - `GET /api/salute` -> 200 `{"ok":true}`: la chiama il controllo del container con `Host: 127.0.0.1:28484`. In più `"operaio_vivo"` (battito < 90 s).
 - **SSE** `GET /eventi`: si apre con `event: stato` / `data: {"rev","operaio_vivo"}` e i lavori aperti; poi `event: lavoro` / `id: <rev>` / `data: {lavoro}` a ogni cambio (ogni 500 ms `lavori_dopo(rev)`), `event: stato` se cambia `operaio_vivo`, commento `: vivo` ogni 15 s. `Last-Event-ID` = da dove riprendere. Letture dell'archivio fuori dal ciclo asincrono (`anyio.to_thread`).
 
-- **Convertire**: lavoro `converti {sorgente_id, formato, qualita, canali, freq, volume}` (`canali`: come_sono|stereo|mono|separati|coppie; `freq` 0 = com'è). Finito: `GET /lavori/{id}/scarica`.
+- **Convertire**: lavoro `converti {sorgente_id, formato, qualita, canali, freq, volume}` (`canali`: come_sono|stereo|mono|separati|coppie; `freq` 0 = com'è). Finito: `GET /lavori/{id}/scarica`. `volume` porta a -16 LUFS sentiti da due casse: un file mono che resta mono misura -19 (`converti.volume_pari`); se il picco vero supererebbe -1,5 dBTP comanda il picco.
 - **Dividere**: `dividi_canali {sorgente_id, modo: separati|coppie}` lavora su una sorgente a più canali; `dividi_stereo {traccia_id}` su una traccia di un brano.
 - **Accesso da internet**: `GET /accesso` -> `{"sito","nome":null|"..."}`, mai la password; `POST /accesso {nome, password}` (almeno 12 caratteri, 5 diversi); `DELETE /accesso`. Nell'archivio dati resta solo l'impronta scrypt (`accesso.json`). Senza nome e password non entra nessuno. Cambiarli chiude le sessioni aperte.
-- **Ponte delle schede audio** (`ponte/ponte.py`, gira su Windows fuori dai container): chiama lui `POST /ponte/battito {schede:[...], fatto?, ...}` -> `{"comando":null|{id, azione, ...}}`, quindi non apre porte. `GET /ponte` -> `{"casa","vivo","in_attesa","stato"?}`, vivo se il battito ha meno di 6 s. `POST /ponte {azione: prova|registra|ferma|aggiorna|rimanda, ...}` -> 202 `{"id"}`; un comando per volta, `ferma` passa sempre.
+- **Ponte delle schede audio** (`ponte/ponte.py`, gira fuori dai container, su Windows, Linux e Mac): chiama lui `POST /ponte/battito {schede:[...], fatto?, ...}` -> `{"comando":null|{id, azione, ...}}`, quindi non apre porte. `GET /ponte` -> `{"casa","vivo","in_attesa","stato"?}`, vivo se il battito ha meno di 6 s. `POST /ponte {azione: prova|registra|ferma|aggiorna|rimanda, ...}` -> 202 `{"id"}`; un comando per volta, `ferma` passa sempre. Nel battito: `libero` (byte ancora registrabili, già tolta la riserva di 200 MB; null = non si sa), `presa.persi`, `presa.buchi_mix`, `ultima` = null | `{nome, persi, buchi:[secondi, max 50], buchi_mix}` dell'ultima presa con buchi; gli stessi campi stanno nel JSON accanto al WAV. `GET /ponte` aggiunge `libero_studio`. Sotto la riserva il ponte ferma e salva. La testata del WAV si riscrive ogni 5 s di audio e `ripara` la rifà prima di ogni invio. Blocchi buttati = zeri al loro posto; `input_overflow` = solo il secondo, durata ignota. Buco nel mix in cuffia: la parte taciuta si salta, il resto rimane in pari. Su Linux si elencano solo i dispositivi ALSA `hw:`.
+- **Ciclo senza schiocco** (`audio/confronto.js`: `stacca`, `cuci`): anteprima e confronto chiedono 10 ms prima dell'inizio e li mischiano negli ultimi 10 ms del tratto, durata invariata. Se il tratto comincia prima di 0,01 s, o nell'anteprima supera 119,99 s, rampa di 3 ms ai due capi. Solo ascolto, la resa non cambia.
+- **Bozze** (`stato.js`: `bozze`): `localStorage["bozza.<versione_id>"] = {quando, v, radice}`, scritta 2 s dopo l'ultimo cambio non salvato, ultime 5. Si ignora se `v` dello schema è diverso.
 - Dal cancello di internet (`pannello/fuori.py`) le modifiche su `/accesso` e `/ponte` sono rifiutate con 403; `GET /ponte` risponde `{"casa":false,"vivo":false}`.
 
 ## 6. Immagini e prove

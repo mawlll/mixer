@@ -19,26 +19,34 @@ Il motore usa 4 processori. Per cambiare: `MIXAGGIO_CPU`, numero intero, nel fil
 2. **Riferimento**: dal menu di una registrazione segna un master in studio. Il mix automatico si avvicina a quel suono.
 3. **Taglia**: apre un concerto o una prova intera e propone dove stanno i brani. Controlla inizio e fine a orecchio: un attacco piano può mancare di una ventina di secondi.
 4. **Brano da più registrazioni** (mixer più registratore in sala): scegli le registrazioni e un tratto. Il programma le mette in pari da solo e dice quanto è sicuro; se non ci riesce lo scrive.
-5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo. «A parole» capisce frasi come «voce più avanti» o «meno bassi».
+5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo. «A parole» capisce frasi come «voce più avanti» o «meno bassi». Se il browser si chiude con cambi non salvati, alla riapertura della stessa versione il Banco chiede se riprenderli o buttarli.
 6. **Lavorazioni** su una traccia: separa le parti (voce, batteria, basso, altro), pulisci (rumore, ronzio, clic, picchi tagliati), ricava la voce per sottrazione. Nascono tracce nuove, quella di partenza resta.
 7. **Mix automatico**: tre versioni, naturale, calda e moderna, ognuna coi suoi perché.
 8. **Rendi** produce il file vero. **Confronto** fa ascoltare le versioni a volume pari, anche alla cieca.
 9. **Esporta**: WAV 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.
 10. **Registra**: dalle schede audio del computer, una traccia per ingresso, anche ascoltando un mix in cuffia. Serve il ponte (sotto).
-11. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana.
+11. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana. Con «Volume uniforme» un file mono che resta mono misura -19 LUFS invece di -16: suona da due casse, quindi si sente come gli altri.
 
 Una registrazione a più canali si divide dal suo menu, «Dividi i canali»; una traccia stereo dal menu nel Banco, «Dividi sinistra e destra».
 
 Ogni salvataggio è una versione nuova: si torna sempre indietro. Quello che cancelli va nel cestino, in Impostazioni.
 
 ## Schede audio
-Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma per Windows, da installare una volta:
+Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma da installare una volta. Su Windows:
 ```
 powershell -ExecutionPolicy Bypass -File ponte\installa.ps1            installa e accende
 powershell -ExecutionPolicy Bypass -File ponte\installa.ps1 -Avvio     lo accende anche insieme a Windows
 powershell -ExecutionPolicy Bypass -File ponte\installa.ps1 -Togli     lo toglie
 ```
-Serve Python 3.11, 3.12, 3.13 o 3.14. Se il produttore della scheda dà un driver ASIO, usa quello; altrimenti WASAPI in esclusiva: ASIO4ALL e simili non servono. Una registrazione resta sul disco finché lo studio non l'ha ricevuta tutta. Il ritardo tolto quando si suona sopra un mix è quello dichiarato dal driver: controllalo a orecchio la prima volta.
+Su Linux e Mac:
+```
+sh ponte/installa.sh             installa e accende; si spegne con Ctrl+C
+sh ponte/installa.sh --elenco    mostra le schede trovate
+sh ponte/installa.sh --togli     lo toglie
+```
+Serve Python 3.11, 3.12, 3.13 o 3.14; su Linux anche PortAudio (`libportaudio2` su Debian e Ubuntu, `portaudio` su Arch). Su Windows, se il produttore della scheda dà un driver ASIO, usa quello; altrimenti WASAPI in esclusiva: ASIO4ALL e simili non servono. Una registrazione resta sul disco finché lo studio non l'ha ricevuta tutta. Il ritardo tolto quando si suona sopra un mix è quello dichiarato dal driver: controllalo a orecchio la prima volta.
+
+La pagina Registra dice quanto si può ancora registrare: il minore fra spazio del computer, spazio dello studio e 4 GB per file (8 ingressi a 48 kHz: 62 minuti). Oltre i 4 GB la registrazione continua ma resta sul computer. Con meno di 200 MB liberi si ferma e si salva da sola. Se il segnale ha avuto buchi, a fine presa c'è scritto dove. Dopo un aggiornamento del programma il ponte va riavviato.
 
 ## Da internet
 Spento di serie. In `.env`: `COMPOSE_PROFILES=fuori` e `ACCESSO_SITO`, più un tunnel Cloudflare verso `127.0.0.1:10000`. Nome e password si scelgono in Impostazioni, solo dal computer dello studio: finché mancano non entra nessuno. Da internet non si cambiano password e non si accendono i microfoni.
