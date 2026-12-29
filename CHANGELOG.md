@@ -23,6 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org): the first number chan
 - Voice cleaning cut the last syllable before a pause.
 - Preview and comparison clicked when the loop started again.
 - Alignment of a short piece between two pauses.
+- Bridge: gaps in the signal that the driver reports as missing data are now counted, and on Mac and Linux a larger buffer makes them rarer.
 - Bridge: an interface unplugged while recording is noticed, and what was recorded is kept.
 - Bridge: a recording interrupted by a crash keeps its last seconds; one rejected file no longer blocks the others.
 

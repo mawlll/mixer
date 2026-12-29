@@ -292,7 +292,8 @@ class Presa:
             # in esclusiva molte schede accettano solo il numero di canali che hanno
             self.aperti, self.tieni = s["ingressi"], self.quali
             extra = wasapi_esclusiva() if wasapi else None
-        opzioni = {"samplerate": self.freq, "latency": "low", "callback": self._giro}
+        # il ritardo si toglie comunque: fuori da Windows, dove non è servito, si preferisce il margine contro i vuoti
+        opzioni = {"samplerate": self.freq, "latency": "low" if sys.platform == "win32" else "high", "callback": self._giro}
         try:
             if base:
                 u = next((x for x in elenco if x["id"] == c.get("uscita", s["id"])), None)
@@ -334,7 +335,9 @@ class Presa:
         self.blocco = a[-3]
         if len(a) == 5:
             self._suona(a[1])
-        if stato.input_overflow:
+        if self.contati > self.freq // 2 and stato.output_underflow:        # all'avvio i driver lo dicono sempre
+            self.buchi_mix += 1
+        if stato.input_overflow or (stato.input_underflow and self.contati > self.freq // 2):
             self._buco(qui)                     # quanto manca lo sa solo il driver: si segna dove, non si allunga
         try:
             self.fila.put_nowait((self.mancano, bytes(dentro)))

@@ -395,3 +395,11 @@ def test_mac_solo_la_frequenza_della_scheda(p, tmp_path, monkeypatch):
     s = {"id": 0, "nome": "X", "modo": "Core Audio", "ingressi": 2, "uscite": 2, "freq": [44100], "freq_propria": 44100}
     with pytest.raises(p.Guasto, match="sta a 44100 Hz"):
         p.Presa({"scheda": 0, "canali": [1], "freq": 48000}, [s], None, tmp_path / "x.wav")
+
+
+def test_vuoti_detti_dal_driver(p, tmp_path, monkeypatch):
+    import sounddevice as sd
+    monkeypatch.setattr(sd._Stato, "input_underflow", True)
+    monkeypatch.setattr(sd._Stato, "output_underflow", True)
+    x, _, _ = presa(p, tmp_path, secondi=1)
+    assert x.persi and x.buchi_mix and min(x.buchi) >= 0.4          # quelli dell'avvio non contano

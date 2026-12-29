@@ -86,4 +86,4 @@ jobs:
           /tmp/v/bin/python -m pytest -q -p no:cacheprovider tests/test_ponte.py
       - name: Registra davvero dalla scheda ad anello
         if: runner.os == 'macOS'
-        run: for i in 1 2 3; do ponte/.venv/bin/python tests/scheda_vera.py BlackHole && exit 0; done; exit 1       # una macchina virtuale può inciampare
+        run: n=0; for i in 1 2 3 4 5; do ponte/.venv/bin/python tests/scheda_vera.py BlackHole && n=$((n+1)); done; echo "riuscite $n su 5"; [ $n -ge 4 ]       # una macchina virtuale può inciampare una volta
