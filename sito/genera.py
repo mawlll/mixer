@@ -7,9 +7,14 @@ import html
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from comune import VERSIONE_PROGRAMMA  # noqa: E402
+
 QUI = Path(__file__).resolve().parent / "pubblico"
 SITO, CODICE = (sys.argv[1:3] + ["https://freemixer.multiutility.space", "https://github.com/mawlll/mixer"][len(sys.argv[1:3]):])
 INSTALLA = f"git clone {CODICE}.git\ncd {CODICE.rsplit('/', 1)[1]}\ndocker compose up -d --build"
+PODMAN = f"git clone {CODICE}.git\ncd {CODICE.rsplit('/', 1)[1]}\nBUILDAH_FORMAT=docker podman-compose up -d --build"
+PONTE_SH = "sh ponte/installa.sh"
 PONTE = "powershell -ExecutionPolicy Bypass -File ponte\\installa.ps1"
 
 T = {
@@ -35,16 +40,20 @@ T = {
     ("Esporta", "WAV a 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.")]),
   ("schermate", "La finestra vera", "Banco, confronto, registrazione e convertitore.", None),
   ("installazione", "Installazione", "Tre comandi, poi si apre nel browser.", [
-    ("Cosa serve", "Docker con Compose su un computer a 64 bit x86. La scheda grafica non viene usata. Provato su Windows 11 con Docker Desktop; su Linux dovrebbe andare allo stesso modo, ma non è ancora stato provato."),
-    ("Comandi", ("codice", INSTALLA, "La prima volta scarica circa 1,5 GB e ci mette qualche minuto. Poi apri http://127.0.0.1:28484")),
+    ("Cosa serve", "Docker con Compose, processore a 64 bit x86 (Intel o AMD) e una decina di GB liberi. La scheda grafica non viene usata."),
+    ("Comandi", ("codice", INSTALLA, "Gli stessi su Windows, Linux e Mac. La prima volta scarica circa 1,5 GB e ci mette qualche minuto. Poi apri http://127.0.0.1:28484")),
+    ("Linux con Podman", ("codice", PODMAN, "Serve Podman 5.7 o più recente, con podman-compose; il 4.9 di Ubuntu 24.04 è troppo vecchio. Va anche senza permessi di amministratore. Per spegnere: podman-compose stop.")),
+    ("Dove è stato provato", "Windows 11 con Docker Desktop, Ubuntu 24.04 con Docker, Ubuntu 26.04 con Podman: dall'importazione alla separazione e all'esportazione. Non ancora provati: lo studio su Mac, e i computer con processore ARM (Apple Silicon compresi), dove Docker deve emulare x86."),
     ("Computer meno potente", "Di serie il motore usa 4 processori e al massimo 12 GB di memoria. Con MIXAGGIO_CPU nel file .env si cambia (2 su un computer piccolo), mai oltre i processori che Docker vede."),
-    ("Aggiornare", ("codice", "git pull\ndocker compose up -d --build", "Progetti e file restano. Mai «docker compose down -v»: cancella tutto."))]),
-  ("schede-audio", "Schede audio", "ASIO e WASAPI, una traccia per ingresso.", [
-    ("Come funziona", "Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma per Windows compreso nel progetto. Parla solo con lo studio sullo stesso computer e non apre porte."),
-    ("Installarlo", ("codice", PONTE, "Serve Python 3.11, 3.12, 3.13 o 3.14. Aggiungi -Avvio per accenderlo insieme a Windows, -Togli per toglierlo.")),
-    ("Quale driver", "Se il produttore della scheda dà un driver ASIO, usa quello. Altrimenti apre la scheda con WASAPI in esclusiva: ASIO4ALL e simili non servono."),
+    ("Se non parte", "«docker compose logs operaio» dice perché. Il motore si ferma se MIXAGGIO_CPU supera i processori che Docker vede. La porta 28484 dev'essere libera."),
+    ("Aggiornare", ("codice", "git pull\ndocker compose up -d --build", "Progetti e file restano. Se usi il ponte, riavvialo. Mai «docker compose down -v»: cancella tutto."))]),
+  ("schede-audio", "Schede audio", "ASIO, WASAPI, Core Audio e ALSA, una traccia per ingresso.", [
+    ("Come funziona", "Docker e il browser non possono aprire una scheda audio. Lo fa il ponte, un piccolo programma compreso nel progetto, per Windows, Linux e Mac. Parla solo con lo studio sullo stesso computer e non apre porte."),
+    ("Su Windows", ("codice", PONTE, "Serve Python 3.11, 3.12, 3.13 o 3.14. Aggiungi -Avvio per accenderlo insieme a Windows, -Togli per toglierlo.")),
+    ("Su Linux e Mac", ("codice", PONTE_SH, "Stesse versioni di Python. Resta acceso finché non premi Ctrl+C; --elenco mostra le schede, --togli lo toglie. Su Linux serve anche PortAudio: libportaudio2 su Debian e Ubuntu, portaudio su Arch e Fedora. Su Mac dai il permesso del microfono al Terminale, altrimenti registra silenzio.")),
+    ("Quale driver", "Su Windows, se il produttore della scheda dà un driver ASIO, usa quello. Altrimenti WASAPI in esclusiva: ASIO4ALL e simili non servono. Su Mac usa Core Audio, su Linux la scheda ALSA diretta."),
     ("Se qualcosa va storto", "La registrazione resta sul disco finché lo studio non l'ha ricevuta tutta. Il ritardo tolto quando suoni sopra un mix è quello dichiarato dal driver: la prima volta controllalo a orecchio."),
-    ("Cosa è stato provato", "Una scheda simulata a 8 ingressi e un ingresso integrato vero, in WASAPI. Nessuna scheda ASIO vera, finora: se la tua fa i capricci, segnalalo su GitHub.")]),
+    ("Cosa è stato provato", "Windows: un ingresso integrato vero, in WASAPI. Mac Intel: una scheda virtuale che si riascolta, livello e tempo giusti. Linux: una registrazione breve da un microfono integrato, durata giusta e niente buchi, livello ancora da controllare. Nessuna scheda ASIO vera, finora: se la tua fa i capricci, segnalalo su GitHub.")]),
   ("dati", "Dove vanno i file", "Restano sul tuo computer.", [
     ("Rete spenta", "Il motore che lavora l'audio gira in un contenitore senza rete. Il pannello passa i file solo al tuo browser e, se lo installi, al ponte sullo stesso computer."),
     ("Originali al sicuro", "La cartella delle registrazioni è montata in sola lettura. Si lavora su copie, e ogni salvataggio è una versione nuova."),
@@ -55,7 +64,7 @@ T = {
     ("Non ha orecchie", "Il mix automatico segue misure e regole. È un punto di partenza da ascoltare e correggere."),
     ("Parti separate", "Quelle ricavate da un file già mescolato hanno residui delle altre. Accanto alla traccia c'è scritto quanto la separazione è riuscita."),
     ("Anteprima", "Limiter, volume finale e somiglianza al riferimento si sentono solo nel file reso. La saturazione in anteprima può suonare più aspra."),
-    ("File", "Fino a 4 GB l'uno. I brani non hanno limite di durata: quelli molto lunghi chiedono più tempo e spazio su disco."), ("Plugin", "Niente VST."), ("Lingua", "L'interfaccia è in italiano.")]),
+    ("File", "Fino a 4 GB l'uno. I brani arrivano a 24 ore: quelli molto lunghi chiedono più tempo e spazio su disco."), ("Plugin", "Niente VST."), ("Lingua", "L'interfaccia è in italiano.")]),
   ("codice", "Open source", "Codice pubblico, licenza GPL-3.0.", [
     ("Il codice", ("link", CODICE, "È su GitHub, con le prove automatiche e le formule di ogni effetto.")),
     ("La licenza", "GPL-3.0 o successiva: puoi usarlo, studiarlo, cambiarlo e ridistribuirlo con la stessa licenza."),
@@ -92,16 +101,20 @@ T = {
     ("Export", "24 or 16 bit WAV, FLAC, MP3 320, or the processed tracks in a zip.")]),
   ("screenshots", "The real window", "Console, comparison, recording and converter.", None),
   ("install", "Install", "Three commands, then it opens in the browser.", [
-    ("What you need", "Docker with Compose on a 64-bit x86 computer. The graphics card is not used. Tested on Windows 11 with Docker Desktop; Linux should work the same way but has not been tested yet."),
-    ("Commands", ("codice", INSTALLA, "The first run downloads about 1.5 GB and takes a few minutes. Then open http://127.0.0.1:28484")),
+    ("What you need", "Docker with Compose, a 64-bit x86 processor (Intel or AMD) and about ten GB of free space. The graphics card is not used."),
+    ("Commands", ("codice", INSTALLA, "The same on Windows, Linux and Mac. The first run downloads about 1.5 GB and takes a few minutes. Then open http://127.0.0.1:28484")),
+    ("Linux with Podman", ("codice", PODMAN, "Needs Podman 5.7 or newer, with podman-compose; version 4.9 in Ubuntu 24.04 is too old. It also runs without administrator rights. To stop it: podman-compose stop.")),
+    ("Where it has been tested", "Tested on Windows 11 with Docker Desktop, on Ubuntu 24.04 with Docker and on Ubuntu 26.04 with Podman, from import to separation and export. Not tested yet: the studio on a Mac, and computers with an ARM processor (Apple Silicon included), where Docker has to emulate x86."),
     ("Smaller computers", "By default the engine uses 4 CPU cores and at most 12 GB of memory. Change it with MIXAGGIO_CPU in the .env file (2 on a small computer), never above the cores Docker can see."),
-    ("Updating", ("codice", "git pull\ndocker compose up -d --build", "Projects and files stay. Never run “docker compose down -v”: it deletes everything."))]),
-  ("audio-interfaces", "Audio interfaces", "ASIO and WASAPI, one track per input.", [
-    ("How it works", "Docker and the browser cannot open an audio interface. The bridge does, a small Windows program included in the project. It talks only to the studio on the same computer and opens no port."),
-    ("Installing it", ("codice", PONTE, "Needs Python 3.11, 3.12, 3.13 or 3.14. Add -Avvio to start it with Windows, -Togli to remove it.")),
-    ("Which driver", "If the maker of your interface provides an ASIO driver, that is used. Otherwise the card is opened through WASAPI in exclusive mode, so ASIO4ALL and the like are not needed."),
+    ("If it does not start", "“docker compose logs operaio” says why. The engine stops if MIXAGGIO_CPU is higher than the cores Docker can see. Port 28484 must be free."),
+    ("Updating", ("codice", "git pull\ndocker compose up -d --build", "Projects and files stay. If you use the bridge, restart it. Never run “docker compose down -v”: it deletes everything."))]),
+  ("audio-interfaces", "Audio interfaces", "ASIO, WASAPI, Core Audio and ALSA, one track per input.", [
+    ("How it works", "Docker and the browser cannot open an audio interface. The bridge does, a small program included in the project, for Windows, Linux and Mac. It talks only to the studio on the same computer and opens no port."),
+    ("On Windows", ("codice", PONTE, "Needs Python 3.11, 3.12, 3.13 or 3.14. Add -Avvio to start it with Windows, -Togli to remove it.")),
+    ("On Linux and Mac", ("codice", PONTE_SH, "Same Python versions. It stays on until you press Ctrl+C; --elenco lists the interfaces, --togli removes it. Linux also needs PortAudio: libportaudio2 on Debian and Ubuntu, portaudio on Arch and Fedora. On a Mac allow the microphone for Terminal, otherwise it records silence.")),
+    ("Which driver", "On Windows, if the maker of your interface provides an ASIO driver, that is used. Otherwise WASAPI in exclusive mode, so ASIO4ALL and the like are not needed. Mac uses Core Audio, Linux the ALSA device itself."),
     ("When something goes wrong", "The recording stays on disk until the studio has received all of it. The delay removed when you play over a mix is the one declared by the driver: check it by ear the first time."),
-    ("What has been tested", "A simulated 8-input interface and one real built-in input, through WASAPI. No real ASIO interface so far: if yours misbehaves, report it on GitHub.")]),
+    ("What has been tested", "Windows: one real built-in input, through WASAPI. Intel Mac: a virtual loopback device, level and timing correct. Linux: one short recording from a built-in microphone, right length and no gaps, level still to be checked. No real ASIO interface so far: if yours misbehaves, report it on GitHub.")]),
   ("data", "Where files go", "They stay on your computer.", [
     ("Network off", "The engine that processes the audio runs in a container without a network. The panel only passes files to your browser and, if you install it, the bridge on the same computer."),
     ("Originals are safe", "The recordings folder is mounted read-only. Work happens on copies, and every save is a new version."),
@@ -112,7 +125,7 @@ T = {
     ("It has no ears", "The automatic mix follows measurements and rules. It is a starting point to listen to and correct."),
     ("Separated parts", "Parts taken out of a finished mix keep traces of the others. Next to the track you read how well the separation went."),
     ("Preview", "Limiter, final loudness and reference matching are heard in the rendered file only. Preview saturation can sound harsher."),
-    ("Files", "Up to 4 GB each. Songs have no length limit; very long ones need more time and disk space."), ("Plug-ins", "No VST."), ("Language", "The interface is in Italian.")]),
+    ("Files", "Up to 4 GB each. Songs can last up to 24 hours; very long ones need more time and disk space."), ("Plug-ins", "No VST."), ("Language", "The interface is in Italian.")]),
   ("source", "Open source", "Public code, GPL-3.0 license.", [
     ("The code", ("link", CODICE, "It is on GitHub, with the automated tests and the formulas of every effect.")),
     ("The license", "GPL-3.0 or later: you may use, study, change and redistribute it under the same license."),
@@ -188,7 +201,7 @@ def pagina(lingua, i, versione):
 <button class="luce" type="button" hidden aria-label="{e(t["luce"])}" title="{e(t["luce"])}"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3"/><path d="M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4"/></svg></button>
 </div></header>
 <main id="contenuto" class="giro{"" if i is None else " interna"}">{corpo}</main>
-<footer><div class="giro"><p>Mixer · {e(t["piede"])}</p><p>{e(t["garanzia"])}</p><p><a href="{via(lingua, "privacy")}">{e(t["pagine"][-1][1])}</a> · <a href="{CODICE}">GitHub</a></p></div></footer>
+<footer><div class="giro"><p>Mixer <a href="{CODICE}/blob/main/CHANGELOG.md">{VERSIONE_PROGRAMMA}</a> · {e(t["piede"])}</p><p>{e(t["garanzia"])}</p><p><a href="{via(lingua, "privacy")}">{e(t["pagine"][-1][1])}</a> · <a href="{CODICE}">GitHub</a></p></div></footer>
 </body>
 </html>
 '''

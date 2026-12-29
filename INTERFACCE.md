@@ -70,7 +70,7 @@ nome_pulito(testo, massimo=120) -> str    nome_file(testo, est) -> str
 ### onda.py (WAV e picchi senza numpy)
 ```python
 info_wav(Path) -> InfoWav(canali,freq,bit,decimale,inizio,campioni; .passo .durata_s)
-testata_wav(canali, freq, bit, decimale, byte_dati) -> bytes
+testata_wav(canali, freq, bit, decimale, byte_dati, lungo=False) -> bytes     # lungo = lascia il posto per RF64
 Tratto(Path, da=0.0, a=None, max_s=None)  # .totale (byte) .campioni .info .leggi(inizio=0, fine=None) -> Iterator[bytes]
 PASSI_PICCHI = (256, 2048, 16384)
 scrivi_picchi(Path, freq, canali, campioni, livelli: [(passo, bytes int16 LE [punto][canale][min,max])])
@@ -143,7 +143,7 @@ Coefficiente `c(ms) = exp(-1/(ms*0.001*fs))`. dB di un'ampiezza: `20*log10(max(a
 **Traccia** (ordine fisso): fase · ritardo `round(ms*48)` campioni (negativo = anticipo) · larghezza · hpf · lpf · gate · eq · compressore · deesser · saturazione · gain+automazione · pan · bus; mandate dopo pan.
 - **Larghezza** (solo stereo): `M=(L+R)/2, S=(L-R)/2*w, L=M+S, R=M-S`.
 - **Gate**: `inv = max(a, inv*c(10))` con `a` ampiezza collegata. Aperto se `dB(inv) > soglia`; si chiude sotto `soglia-3` dopo `tenuta_ms`. Obiettivo 0 o `-riduzione_db`; `g = ob + (g-ob)*c(attacco se ob>g, altrimenti rilascio)`. Stato iniziale: chiuso.
-- **Compressore**: `L=dB(a)`, `o=L-soglia`, `k=ginocchio`, `s=1-1/rapporto`. `r = 0` se `2o<=-k`; `r = s*(o+k/2)²/(2k)` se `|2o|<k`; altrimenti `r = s*o`. `R = r+(R-r)*c(attacco se r>R, altrimenti rilascio)`. `g = 10^((trucco-R)/20)`; `y = x*(mix*g + 1-mix)`.
+- **Compressore**: `L=dB(a)`, `o=L-soglia`, `k=ginocchio`, `s=1-1/rapporto`. `r = 0` se `2o<=-k`; `r = s*(o+k/2)²/(2k)` se `|2o|<k`; altrimenti `r = s*o`. `R = r+(R-r)*c(attacco se r>R, altrimenti rilascio)`. `g = 10^((trucco-R)/20)`; `y = x*(mix*g + 1-mix)`. Con `ascolta_da_hz` > 0 il rivelatore sente `x` dopo un passa alto a 12 dB/ott; il guadagno va sul segnale intero. 0 = spento.
 - **De-esser**: `alta = passa_alto 12 dB/ott a freq`; `o = max(0, dB(collegato alta)-soglia)`, `r = min(max_db, 0.75*o)`, smussato come il compressore con attacco 1 ms e rilascio 60 ms; `y = (x-h) + h*10^(-R/20)`, `h` = passa alto del PRIMO ordine a `freq` (basso e alto sommati ridanno il segnale; con `alta` al suo posto lo sfasamento alzava le frequenze sotto il taglio).
 - **Saturazione**, `g=10^(drive/20)`, guadagno 1 ai segnali piccoli: nastro `tanh(gx)/g`; valvola `(tanh(gx+0.2)-tanh(0.2))/(g*(1-tanh(0.2)²))` poi passa alto 10 Hz; morbida `x/(1+|gx|)`. `y = mix*s+(1-mix)*x`. Motore: 4x a fase lineare. Anteprima: senza sovracampionamento, detto in chiaro.
 - **Automazione**: `db` interpolati in linea retta nel tempo del brano, prima e dopo i punti estremi il valore resta fermo; si **somma** a `gain_db`. Elenco vuoto = 0.
@@ -174,7 +174,9 @@ decodifica(ingresso: Path, uscita: Path, *, avanza=muto) -> float      # ffmpeg 
 leggi(percorso: Path, da: float = 0.0, a: float | None = None) -> np.ndarray
 blocchi(percorso: Path, secondi: float = 30.0) -> Iterator[np.ndarray]
 scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32") -> None     # "float32"|"pcm24"|"pcm16"; i PCM con dither TPDF
-codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, avanza=muto) -> None      # "flac" (24 bit) | "mp3" (320k)
+Scrittore(percorso, canali, formato="float32", attesi=0)      # WAV a pezzi; oltre 4 GB `attesi` (campioni previsti) è obbligatorio: esce RF64
+vuoto(forma, tipo=float32) · copia(x) · picco(x) · mono(x)     # per array lunghi quanto il brano; spazio_libero(cartella, byte) -> ErroreLavoro se manca
+codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, avanza=muto) -> float      # "flac" (24 bit) | "mp3" (320k)   -> dB tolti
 ricampiona(audio: np.ndarray, da_fs: int, a_fs: int) -> np.ndarray      # soxr VHQ
 
 # effetti.py: funzioni pure, stessa forma in uscita; p = blocco dello schema; attivo=False -> x invariato
@@ -230,7 +232,7 @@ main() -> None                                     # python -m motore.operaio ; 
 esegui(lavoro: dict) -> dict                       # un lavoro, torna il risultato (§4)
 ```
 **Demucs (provato in questa immagine, rete spenta)**: `demucs.pretrained.get_model("htdemucs_ft"|"htdemucs_6s", repo=MODELLI/"demucs")`, `demucs.apply.apply_model(modello, mix[1,2,n], shifts=, overlap=0.25, device="cpu", callback=f)`. 44100 Hz: ricampionare avanti e indietro. `callback(d)` a inizio e fine di ogni pezzo (`d["model_idx_in_bag"]`, `d["models"]`, `d["segment_offset"]`, `d["state"]`): un'eccezione da lì ferma tutto, quindi ci si chiama `avanza`. Senza `repo=` cerca la rete e fallisce. `sphn`, `lameenc`, `huggingface_hub` non ci sono: non usare `demucs.api`, `demucs.separate`, `demucs.audio`.
-**DeepFilterNet** (`rumore.metodo="voce"`): `deep-filter -D -a <riduzione_db> -o <cartella> <file.wav>`. Esce **PCM 16 bit** e con `-D` **1440 campioni più corto**: portare il picco a −1 dBFS prima e ripristinarlo dopo, aggiungere 1440 zeri in coda. Vuole 48 kHz.
+**DeepFilterNet** (`rumore.metodo="voce"`): `deep-filter -D -a <riduzione_db> -o <cartella> <file.wav>`. Esce **PCM 16 bit** e con `-D` **1440 campioni più corto**: portare il picco a −1 dBFS prima e ripristinarlo dopo, allungare la coda **allo specchio** (non zeri: tace 30 ms prima di ogni pausa) di 1440 campioni più quelli per arrivare a un multiplo di 480. Per lo stesso motivo i blocchi sotto −70 dB entrano con un soffio a −65 dBFS ed escono com'erano, abbassati di `riduzione_db`. Vuole 48 kHz.
 
 ### Giro dell'operaio
 1. `archivio.prepara()`, `lavori_recupera()`, filo a parte con `battito("operaio")` ogni 15 s, SIGTERM = finisce il passo, esce (il lavoro lo riprende il riavvio).

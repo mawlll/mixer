@@ -372,3 +372,26 @@ def test_motivo_della_fermata_resta(p, servizio, monkeypatch):
     b._manda()
     assert "disco quasi pieno" in b.errore and "non c'è spazio" in b.errore and f.exists()
     assert ponte.leggi()["libero_studio"] >= 0
+
+
+def test_scheda_staccata_si_vede(p, servizio, monkeypatch):
+    from comune import archivio
+    from pannello import ponte as lato
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    monkeypatch.setattr(p, "MUTA_S", 0.5)
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    b.giro()
+    lato.comanda({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [2], "progetto_id": pid, "nome": "Staccata"})
+    gira(b, 0.8)
+    assert b.presa and not b.errore
+    b.presa.flusso.callback = b.presa._giro = lambda *a: None          # da qui la scheda tace
+    b.presa.visto = time.monotonic() - 1
+    b.presa.flusso.stop()
+    gira(b, 1.5)
+    assert b.presa is None and "staccata" in b.errore and len(archivio.sorgenti(pid)) == 1
+
+
+def test_mac_solo_la_frequenza_della_scheda(p, tmp_path, monkeypatch):
+    s = {"id": 0, "nome": "X", "modo": "Core Audio", "ingressi": 2, "uscite": 2, "freq": [44100], "freq_propria": 44100}
+    with pytest.raises(p.Guasto, match="sta a 44100 Hz"):
+        p.Presa({"scheda": 0, "canali": [1], "freq": 48000}, [s], None, tmp_path / "x.wav")

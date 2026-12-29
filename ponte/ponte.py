@@ -1,7 +1,7 @@
-"""Ponte fra le schede audio di Windows e lo studio.
+"""Ponte fra le schede audio di questo computer e lo studio.
 
-I contenitori non vedono le schede: questo programma gira su Windows, apre la scheda (ASIO se il produttore dà il driver,
-altrimenti WASAPI in esclusiva) e si collega al pannello. Non apre porte: è lui che chiede ogni volta se c'è qualcosa da fare.
+I contenitori non vedono le schede: questo programma gira fuori, apre la scheda (Windows: ASIO se il produttore
+dà il driver, altrimenti WASAPI in esclusiva; Mac: Core Audio; Linux: ALSA) e si collega al pannello. Non apre porte: è lui che chiede ogni volta se c'è qualcosa da fare.
 Registra tutti gli ingressi scelti in un WAV a 24 bit solo, mentre può far sentire un mix già reso.
 La registrazione resta in `registrazioni/` finché il pannello non dice di averla tutta.
 
@@ -30,6 +30,7 @@ VERSIONE = 1
 QUI = Path(__file__).resolve().parent
 REGISTRAZIONI = Path(os.environ.get("PONTE_REGISTRAZIONI", QUI / "registrazioni"))
 PEZZO = 8 * 1024 * 1024
+MUTA_S = 5                          # senza un blocco per tanto così, la scheda è staccata
 SICURO_S, SPAZIO_S = 5, 10          # ogni quanto audio si riscrive la testata del WAV; ogni quanto si guarda il disco
 RISERVA = 200 * 1024 * 1024         # sotto, la registrazione si ferma e si salva
 FREQUENZE = (44100, 48000, 88200, 96000, 192000)
@@ -129,7 +130,8 @@ def schede() -> list[dict]:
             continue
         if modo == "ALSA" and "(hw:" not in d["name"]:
             continue            # default, pulse, pipewire e jack non sono schede: ricampionano di nascosto e dichiarano ingressi che non ci sono
-        freq = [int(d["default_samplerate"])] if modo == "ASIO" else _freq_buone(i, d, modo)     # sondare un ASIO lo apre: non si fa
+        # sondare un ASIO lo apre: non si fa. Core Audio dice sempre di sì e poi ricampiona di nascosto: vale solo la frequenza a cui sta la scheda
+        freq = [int(d["default_samplerate"])] if modo in ("ASIO", "Core Audio") else _freq_buone(i, d, modo)
         fuori.append({"id": i, "nome": str(d["name"])[:120], "modo": "WASAPI" if modo == "Windows WASAPI" else modo, "ingressi": min(64, d["max_input_channels"]),
                       "uscite": min(64, d["max_output_channels"]), "freq": sorted({*freq, *(FREQUENZE if modo == "ASIO" else ())}), "freq_propria": int(d["default_samplerate"])})
     return sorted(fuori, key=lambda s: (s["modo"] != "ASIO", s["nome"].lower()))
@@ -272,6 +274,9 @@ class Presa:
         if not self.quali or min(self.quali) < 0 or max(self.quali) >= s["ingressi"]:
             raise Guasto("ingressi non validi per questa scheda")
         self.freq, self.base, self.c, self.dove = base.freq if base else c["freq"], base, c, dove
+        if s["modo"] == "Core Audio" and self.freq not in s["freq"]:
+            raise Guasto(f"la scheda sta a {s['freq_propria']} Hz e qui servono {self.freq}: cambiala in Configurazione MIDI Audio, poi premi «Aggiorna»")
+        self.visto, self.sentito = time.monotonic(), False      # ultimo blocco arrivato dalla scheda; almeno un campione diverso da zero
         self.livelli, self.persi, self.campioni, self.guasto, self.inizio = [0.0] * len(self.quali), 0, 0, None, time.time()
         self.fila, self.fine_base = queue.Queue(maxsize=4000), False
         self.pronta, self.resto, self.debito, self.buchi_mix = queue.Queue(maxsize=64), b"", 0, 0
@@ -312,6 +317,7 @@ class Presa:
             f.start()
         try:
             self.flusso.start()
+            self.visto = time.monotonic()          # aprirla può metterci secondi
         except sd.PortAudioError as e:
             self.ferma()
             raise Guasto(spiega(e, self.freq))
@@ -319,6 +325,7 @@ class Presa:
     # nel filo della scheda: niente disco, niente attese
     def _giro(self, *a):
         dentro, stato = a[0], a[-1]
+        self.visto = time.monotonic()
         ora = time.perf_counter()               # qui e non mentre si scrive: un disco lento non deve sembrare una scheda veloce
         if not self.orologio or ora - self.orologio[-1][0] >= 1:
             self.orologio.append((ora, self.contati))
@@ -397,11 +404,12 @@ class Presa:
             self.arrivati += len(d) // (self.aperti * 3)
             if self.troppo_veloce():
                 self.sbagliata = True
-                self.guasto = "la scheda manda l'audio a velocità sbagliata, la registrazione non è buona: prova un altro ingresso o il driver ASIO del produttore"
+                self.guasto = "la scheda manda l'audio a velocità sbagliata, la registrazione non è buona: prova un altro ingresso" + (" o il driver ASIO del produttore" if sys.platform == "win32" else "")
                 return
             d = solo(d, self.aperti, self.tieni)
             for i, p in enumerate(picchi(d, len(self.quali))):
                 self.livelli[i] = max(self.livelli[i], p)
+                self.sentito = self.sentito or p > 0
             passo = len(self.quali) * 3
             if self.salta:
                 n = min(self.salta, len(d) // passo)
@@ -455,7 +463,7 @@ def spiega(e: Exception, freq: int) -> str:
         return f"la scheda non accetta {freq} Hz con questi ingressi: prova un'altra frequenza"
     if "Device unavailable" in t or "DEVICE_IN_USE" in t:
         return "la scheda è occupata da un altro programma: chiudilo e riprova"
-    if "Unanticipated host error" in t and "denied" in t.lower():
+    if sys.platform == "win32" and "Unanticipated host error" in t and "denied" in t.lower():
         return "Windows non lascia usare il microfono: Impostazioni, Privacy, Microfono, app desktop"
     return "la scheda non si apre: " + re.sub(r"[^\x20-\x7e]", " ", t)[:160]
 
@@ -493,6 +501,10 @@ class Ponte:
                 print(f"errore: {type(e).__name__}: {e}", file=sys.stderr)
             self.fatto = c["id"]
             return 0
+        if self.presa and not self.presa.guasto and time.monotonic() - self.presa.visto > MUTA_S:
+            self.presa.guasto = "la scheda non manda più audio: staccata o spenta? La registrazione fatta fin lì è salva"
+        if self.presa and sys.platform == "darwin" and not self.presa.sentito and self.presa.campioni > 3 * self.presa.freq:
+            self.errore = "arriva solo silenzio: se la scheda suona, dai il permesso in Impostazioni di Sistema, Privacy e sicurezza, Microfono, Terminale"
         if self.presa and self.presa.guasto:
             self.errore = self.presa.guasto
             if self.presa.sbagliata and self.presa.dove:        # arriva nel progetto, ma si riconosce
@@ -620,7 +632,7 @@ def main():
     o = a.parse_args()
     if o.elenco:
         for s in schede():
-            print(f"{s['modo']:7} {s['nome']}: {s['ingressi']} ingressi, {s['uscite']} uscite, {', '.join(map(str, s['freq'])) or 'nessuna frequenza in esclusiva'}")
+            print(f"{s['modo']:7} {s['nome']}: {s['ingressi']} ingressi, {s['uscite']} uscite, {', '.join(map(str, s['freq'])) or 'nessuna frequenza (occupata?)'}")
         return
     blocco = una_copia_sola()
     p, perso = Ponte(Studio(o.studio)), False

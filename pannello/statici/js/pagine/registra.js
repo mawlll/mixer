@@ -1,4 +1,4 @@
-// Registra dalle schede audio. Il browser non le tocca: parla col pannello, e il pannello col ponte acceso su Windows.
+// Registra dalle schede audio. Il browser non le tocca: parla col pannello, e il pannello col ponte acceso sul computer.
 import { h, svuota, pulsante, conCura, avvisa, avvisaErrore, scelta, campo, tempo, numero, limita, quante } from "../dom.js";
 import { leggi, crea } from "../api.js";
 
@@ -30,7 +30,7 @@ export async function apri([progettoId]) {
     const d = scheda(), p = s?.stato?.presa, registra = p?.registra;
     if (!s?.vivo) {
       svuota(corpo, h("div", { class: "vuoto" }, s?.casa === false ? h("p", null, "Le schede audio si usano solo dal computer dello studio: da internet nessuno può accendere i microfoni.")
-        : [h("p", null, "Il ponte per le schede audio è spento. È un piccolo programma da avviare su Windows: vede ASIO e WASAPI, il browser no."), h("p", null, "Apri PowerShell nella cartella del programma e lancia:"), h("pre", { class: "comando" }, "powershell -ExecutionPolicy Bypass -File ponte\\installa.ps1"), h("p", { class: "piccolo" }, "Questa pagina se ne accorge da sola.")]));
+        : [h("p", null, "Il ponte per le schede audio è spento. È un piccolo programma da avviare su questo computer: apre le schede audio, il browser no."), h("p", null, `Apri ${/Win/.test(navigator.platform) ? "PowerShell" : "il terminale"} nella cartella del programma e lancia:`), h("pre", { class: "comando" }, /Win/.test(navigator.platform) ? "powershell -ExecutionPolicy Bypass -File ponte\\installa.ps1" : "sh ponte/installa.sh"), h("p", { class: "piccolo" }, "Questa pagina se ne accorge da sola.")]));
       return;
     }
     if (!d) { svuota(corpo, h("p", { class: "vuoto" }, "Nessuna scheda con ingressi. Collegala e premi «Aggiorna»."), pulsante("Aggiorna", conCura(() => manda("aggiorna")))); return; }

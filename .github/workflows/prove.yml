@@ -8,9 +8,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: prove-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   studio:
@@ -62,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        macchina: [ubuntu-24.04, macos-latest, macos-15-intel]
+        macchina: [ubuntu-24.04, macos-15, macos-15-intel]
     name: ponte, ${{ matrix.macchina }}
     runs-on: ${{ matrix.macchina }}
     timeout-minutes: 20

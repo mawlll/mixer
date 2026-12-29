@@ -10,7 +10,9 @@ docker compose stop             spegne: il lavoro in corso riprende alla prossim
 docker compose up -d --build    ricostruisce dopo una modifica al codice
 docker compose logs operaio     il registro, se un lavoro va in errore
 ```
-Pagina: <http://127.0.0.1:28484>, solo da questo computer.
+Pagina: <http://127.0.0.1:28484>, solo da questo computer. Serve un processore a 64 bit x86 (Intel o AMD) e una decina di GB liberi; la prima volta scarica circa 1,5 GB. Gli stessi comandi valgono su Windows, Linux e Mac. Su Linux va anche Podman 5.7 o più recente: `BUILDAH_FORMAT=docker podman-compose up -d --build`.
+
+La versione installata è in fondo a Impostazioni; le novità sono in `CHANGELOG.md`.
 
 Il motore usa 4 processori. Per cambiare: `MIXAGGIO_CPU`, numero intero, nel file `.env` (copia di `.env.esempio`), mai oltre quelli che Docker vede, altrimenti non parte.
 
@@ -46,6 +48,10 @@ sh ponte/installa.sh --togli     lo toglie
 ```
 Serve Python 3.11, 3.12, 3.13 o 3.14; su Linux anche PortAudio (`libportaudio2` su Debian e Ubuntu, `portaudio` su Arch). Su Windows, se il produttore della scheda dà un driver ASIO, usa quello; altrimenti WASAPI in esclusiva: ASIO4ALL e simili non servono. Una registrazione resta sul disco finché lo studio non l'ha ricevuta tutta. Il ritardo tolto quando si suona sopra un mix è quello dichiarato dal driver: controllalo a orecchio la prima volta.
 
+Su Mac dai il permesso del microfono al Terminale (Impostazioni di Sistema, Privacy e sicurezza), altrimenti registra silenzio; la frequenza è quella scelta in Configurazione MIDI Audio.
+
+Provato finora: un ingresso integrato vero su Windows, una scheda virtuale su Mac Intel, una registrazione breve su Linux col livello ancora da controllare. Nessuna scheda ASIO vera.
+
 La pagina Registra dice quanto si può ancora registrare: il minore fra spazio del computer, spazio dello studio e 4 GB per file (8 ingressi a 48 kHz: 62 minuti). Oltre i 4 GB la registrazione continua ma resta sul computer. Con meno di 200 MB liberi si ferma e si salva da sola. Se il segnale ha avuto buchi, a fine presa c'è scritto dove. Dopo un aggiornamento del programma il ponte va riavviato.
 
 ## Da internet
@@ -75,9 +81,12 @@ Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
 - L'anteprima della saturazione non è sovracampionata: può suonare più aspra della resa.
 - La separazione aspetta se al computer manca memoria. Dalla pagina Lavori si può premere «Parti comunque».
 - Un file interrotto a metà viene accettato con la durata che ha, con un avviso.
-- File importati fino a 4 GB. I brani non hanno un limite di durata: quelli lunghi lavorano su disco, più lenti, e chiedono decine di GB liberi nella cartella audio.
+- File importati fino a 4 GB. I brani arrivano a 24 ore: quelli lunghi lavorano su disco, più lenti, e chiedono decine di GB liberi nella cartella audio.
+- Niente plugin VST.
 
 ## Per chi tocca il codice
+**A ogni rilascio**: numero nuovo in `comune/__init__.py`, voce nuova in cima a `CHANGELOG.md` (una prova controlla che combacino), `python sito/genera.py`, poi etichetta `v<numero>` e rilascio su GitHub con la stessa voce.
+
 `INTERFACCE.md` ha le firme, `motore/FORMULE.md` le formule comuni a motore e anteprima (se cambia una, cambiano tutti e due e si rilancia `tests/vettori/genera.py`).
 ```
 docker build --target prove -f motore/Dockerfile -t mixaggio_operaio:prove .

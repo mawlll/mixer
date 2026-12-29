@@ -8,7 +8,7 @@ Site: https://freemixer.multiutility.space · The interface is in Italian.
 
 ## Install
 
-You need Docker with Compose on a 64-bit x86 computer. No graphics card is used. Developed and tested on Windows 11 with Docker Desktop; Linux should work the same way but has not been tested yet.
+You need Docker with Compose, a 64-bit x86 processor (Intel or AMD) and about ten GB of free space. No graphics card is used. Tested on Windows 11 with Docker Desktop, on Ubuntu 24.04 with Docker and on Ubuntu 26.04 with Podman, from import to separation and export. Not tested yet: the studio on a Mac, and computers with an ARM processor (Apple Silicon included), where Docker has to emulate x86.
 
 ```
 git clone https://github.com/mawlll/mixer.git
@@ -17,6 +17,10 @@ docker compose up -d --build
 ```
 
 The first build downloads about 1.5 GB (Python packages, separation models checked by SHA-256) and takes a few minutes. Then open <http://127.0.0.1:28484>. The worker uses 4 CPU cores and at most 12 GB of memory. Set `MIXAGGIO_CPU` in `.env` to use more cores, or fewer on a smaller computer: a whole number, never more than Docker can see, or the worker will not start.
+
+On Linux it also runs with Podman 5.7 or newer and `podman-compose`, without administrator rights: `BUILDAH_FORMAT=docker podman-compose up -d --build`.
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 Folders and optional settings: copy `.env.esempio` to `.env`.
 
@@ -31,21 +35,22 @@ Folders and optional settings: copy `.env.esempio` to `.env`.
 | Parts | Separates voice, drums, bass and the rest (Demucs), removes noise, hum and clicks, splits a stereo track into left and right. New tracks are added, the original stays. |
 | Automatic mix | Three versions, natural, warm and modern. Every decision comes with the measurement behind it. |
 | Compare | Versions side by side at matched loudness, also blind. |
-| Record | Records from the computer's audio interfaces, one track per input, while you listen to a mix. Needs the small Windows bridge below. |
+| Record | Records from the computer's audio interfaces, one track per input, while you listen to a mix. Needs the small bridge below. |
 | Convert | MP3, M4A, Opus, OGG, FLAC, WAV; one file per channel or per pair; even loudness without squashing the dynamics. |
 | Export | WAV 24 or 16 bit, FLAC, MP3 320, or the processed tracks in a zip. |
 
 ## Audio interfaces
 
-A container cannot see the sound card, and a browser cannot open ASIO. `ponte/` is a small Windows program that does both and talks only to the studio on the same computer. It opens no port.
+A container cannot see the sound card, and a browser cannot open ASIO. `ponte/` is a small program that does both, on Windows, Linux and Mac, and talks only to the studio on the same computer. It opens no port.
 
 ```
-powershell -ExecutionPolicy Bypass -File ponte\installa.ps1
+powershell -ExecutionPolicy Bypass -File ponte\installa.ps1        # Windows
+sh ponte/installa.sh                                               # Linux, Mac
 ```
 
-It needs Python 3.11, 3.12, 3.13 or 3.14 and downloads `sounddevice` from PyPI, checked by SHA-256, which contains PortAudio built with ASIO support. If the maker of your interface provides an ASIO driver it is used; otherwise the bridge opens the card through WASAPI in exclusive mode, so wrappers such as ASIO4ALL are not needed. Add `-Avvio` to start it with Windows, `-Togli` to remove it.
+It needs Python 3.11, 3.12, 3.13 or 3.14 and downloads `sounddevice` from PyPI, checked by SHA-256, which contains PortAudio (on Linux install `libportaudio2` or `portaudio` from your distribution). On Windows, if the maker of your interface provides an ASIO driver it is used; otherwise the bridge opens the card through WASAPI in exclusive mode, so wrappers such as ASIO4ALL are not needed. Add `-Avvio` to start it with Windows, `-Togli` to remove it. On Linux and Mac it runs until you press Ctrl+C; `--elenco` lists the interfaces, `--togli` removes it. On a Mac allow the microphone for Terminal in System Settings, Privacy & Security, otherwise it records silence; the sample rate is the one set in Audio MIDI Setup.
 
-So far the bridge has been tested with a simulated 8-input interface and with one real built-in input through WASAPI. No real ASIO interface has been tried yet. Reports are welcome.
+So far the bridge has recorded from one real built-in input on Windows (WASAPI) and from a virtual loopback device on an Intel Mac, with correct level and timing. On Linux it has made one short recording from a built-in microphone, with the right length and no gaps, but the level has not been checked yet. No real ASIO interface has been tried yet. Reports are welcome.
 
 ## Reaching it from outside
 
@@ -56,7 +61,7 @@ Off by default. Set `COMPOSE_PROFILES=fuori` and `ACCESSO_SITO` in `.env`, and p
 - Automatic choices follow measurements and rules, not an ear. Treat them as a starting point.
 - Parts taken out of a finished mix keep traces of the others. The program writes how well the separation went.
 - The preview leaves out limiter, final loudness and reference matching: they are in the rendered file only. Preview saturation is not oversampled, so it can sound harsher than the render.
-- Imported files up to 4 GB. Songs have no length limit; long ones work from disk, take longer and need tens of GB free in the audio folder.
+- Imported files up to 4 GB. Songs can last up to 24 hours; long ones work from disk, take longer and need tens of GB free in the audio folder.
 - No VST plug-ins.
 
 ## Building and tests

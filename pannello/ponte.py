@@ -1,4 +1,4 @@
-"""Colloquio col ponte delle schede audio (ponte/ponte.py, gira su Windows). Tutto in memoria: il pannello è un processo solo.
+"""Colloquio col ponte delle schede audio (ponte/ponte.py, gira fuori dai contenitori). Tutto in memoria: il pannello è un processo solo.
 
 Il ponte chiede ogni frazione di secondo e porta il suo stato; la pagina Registra lascia un comando alla volta.
 Dal cancello di internet non passa niente: accendere un microfono da lontano non deve essere possibile."""

@@ -44,5 +44,5 @@ print("silenzi dentro il tono (secondo, ms):", muti or "nessuno")
 tono = x[inizio + FS // 2:inizio + FS // 2 + 2 * FS]
 hz, picco = sum(a < 0 <= b for a, b in zip(tono, tono[1:])) / 2, max(map(abs, tono))
 print(f"tono a {hz:.1f} Hz, picco {picco:.3f} (atteso {A}), spostato di {(inizio - FS) / FS * 1000:+.1f} ms")
-assert abs(hz - HZ) < 3 and abs(picco - A) < .03 and abs(inizio - FS) < .06 * FS and not p.persi
+assert abs(hz - HZ) < 3 and abs(picco - A) < .03 and abs(inizio - FS) < .06 * FS and not p.persi and not p.buchi_mix and not muti
 print("TUTTO A POSTO")
