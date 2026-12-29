@@ -1,4 +1,4 @@
-# Prove su macchine pulite di GitHub: Linux con Docker, Linux con Podman, Mac Intel con Docker, ponte con una scheda ad anello.
+# Prove su macchine pulite di GitHub: studio su Linux con Docker e con Podman (su Mac Intel a mano), ponte su Linux e Mac.
 name: prove
 on:
   push:
@@ -14,13 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {nome: Linux con Docker, macchina: ubuntu-24.04, compose: docker compose, motore: docker}
-          - {nome: Linux con Podman, macchina: ubuntu-26.04, compose: podman-compose, motore: podman}
-          - {nome: Mac Intel con Docker, macchina: macos-26-intel, compose: docker compose, motore: docker}
+        # il Mac costruisce in più di mezz'ora: solo a mano (Actions, prove, Run workflow)
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch'
+          && '[{"nome":"Mac Intel con Docker","macchina":"macos-26-intel","compose":"docker compose","motore":"docker"}]'
+          || '[{"nome":"Linux con Docker","macchina":"ubuntu-24.04","compose":"docker compose","motore":"docker"},{"nome":"Linux con Podman","macchina":"ubuntu-26.04","compose":"podman-compose","motore":"podman"}]') }}
     name: studio, ${{ matrix.nome }}
     runs-on: ${{ matrix.macchina }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       COMPOSE: ${{ matrix.compose }}
       BUILDAH_FORMAT: docker          # senza, Podman lascia fuori il controllo di salute
@@ -35,6 +35,9 @@ jobs:
         env: {LIMA_START_ARGS: --cpus 4 --memory 10}
       - if: runner.os == 'macOS'
         uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a  # v2.4.0
+      - if: runner.os == 'macOS'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with: {driver: docker}
       - name: Costruisci
         run: $COMPOSE build
       - name: Accendi

@@ -11,7 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org): the first number chan
 - Console: unsaved changes survive a closed browser.
 - Record: shows how many minutes are left, and where the signal had gaps.
 - Warnings for a muted or much quieter channel, and for a track that looks polarity-inverted.
-- Automated checks on Linux with Docker, Linux with Podman and Intel Mac.
+- Automated checks: the studio on Linux with Docker and with Podman, the bridge on Linux and on Intel and Apple Silicon Macs.
 - This changelog, and the version number in Settings and on the site.
 
 ### Changed
