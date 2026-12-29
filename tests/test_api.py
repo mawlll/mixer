@@ -4,6 +4,8 @@ import json
 import re
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -575,3 +577,29 @@ def test_risposta_persa_non_fa_una_sorgente_doppia(c, p):
 def test_versione_e_changelog_insieme():
     testo = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text("utf-8")
     assert re.search(r"^## \[(.+?)\] - \d{4}-\d\d-\d\d$", testo, re.M)[1] == VERSIONE_PROGRAMMA
+
+
+def test_due_pannelli_non_scrivono_lo_stesso_file(c, p, monkeypatch):
+    monkeypatch.setattr(caricamenti, "_blocchi", None)          # ogni prova ha la sua cartella dei dati
+    dati = bytes(MB)
+    uid = carica(c, p, dati[:10], 0, len(dati)).json()["caricamento_id"]
+    # l'altro pannello è un altro processo: tiene il byte di questo caricamento
+    altro = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys\nf=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT)\nfcntl.lockf(f,fcntl.LOCK_EX,1,int(sys.argv[2]))\nprint('ok',flush=True)\nsys.stdin.read()",
+                              str(percorsi.DATI / "caricamenti.lock"), str(uid)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        altro.stdout.readline()
+        r = carica(c, p, dati[10:], 10, len(dati))
+        assert r.status_code == 409 and r.json()["ricevuti"] == 10
+        assert carica(c, p, dati, 0, len(dati), "un altro.wav").status_code == 201
+    finally:
+        altro.communicate()
+    assert carica(c, p, dati[10:], 10, len(dati)).status_code == 201
+
+
+def test_versione_salvata_senza_le_tracce_nate_dopo(c, brano_pronto):
+    b = brano_pronto()
+    v = c.get(f"/api/versioni/{c.get(f'/api/brani/{b['id']}/versioni').json()[0]['id']}").json()
+    nuova, altre = str(b["tracce"][-1]["id"]), v["parametri"]["tracce"]
+    altre.pop(nuova)
+    r = c.post(f"/api/brani/{b['id']}/versioni", json={"nome": "Mia", "parametri": v["parametri"], "padre_id": v["id"]})
+    assert r.status_code == 201 and r.json()["parametri"]["tracce"][nuova]["mute"] is True

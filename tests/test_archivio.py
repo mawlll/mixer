@@ -441,3 +441,27 @@ def test_archivio_della_versione_prima(studio):
     archivio.prepara()
     archivio.prepara()
     assert archivio.progetti()[0]["nome"] == "Vecchio" and archivio.caricamento_apri(pid, "x.wav", 3, "c" * 64)["ricevuti"] == 0
+
+
+def test_potatura_tiene_proposte_e_convertiti(studio, monkeypatch):
+    a = coda(1)[0]
+    archivio.lavoro_prendi()
+    archivio.sorgente_copiata(1, 1)
+    archivio.sorgente_analizzata(1, {"durata_s": 900, "canali": 2, "freq": 44100, "codec": "mp3"}, {"v": 1})
+    archivio.lavoro_chiudi(a, "fatto")
+    conv = {"sorgente_id": 1, "formato": "mp3", "qualita": "alta", "canali": "come_sono", "freq": 0, "volume": False}
+    fatti = []
+    for tipo, p in (("trova_brani", {"sorgente_id": 1}), ("trova_brani", {"sorgente_id": 1}), ("converti", conv), ("converti", conv)):
+        n = archivio.lavoro_accoda(tipo, p)["id"]
+        archivio.lavoro_prendi()
+        archivio.lavoro_chiudi(n, "fatto", {"proposte": []} if tipo == "trova_brani" else {"nome": "x.mp3"})
+        fatti.append(n)
+    with archivio.transazione() as c:
+        c.execute("UPDATE lavori SET finito=finito-? WHERE id=?", (8 * 86400, fatti[2]))
+    monkeypatch.setattr(archivio, "LAVORI_TENUTI", 1)
+    archivio.lavori_recupera()
+    with archivio._leggi() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM lavori ORDER BY id")] == [fatti[1], fatti[3]]
+    assert archivio.proposte(1) == {"proposte": []}
+    archivio.lavoro_accoda("trova_brani", {"sorgente_id": 1})
+    assert [x["id"] for x in archivio.lavori(tipo="converti", limite=1)] == [fatti[3]]          # si trova anche dietro ad altri lavori

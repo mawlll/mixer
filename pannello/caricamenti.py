@@ -4,6 +4,7 @@ Il browser manda il file in una o più richieste con `offset`; quello che è scr
 sempre `ricevuti`. Ogni 8 MB si mette al sicuro e si segna, quindi un taglio di corrente fa rifare al massimo 8 MB.
 """
 import errno
+import fcntl
 import logging
 import os
 import shutil
@@ -23,7 +24,21 @@ OGNI = 8 * MB           # quanto si scrive prima di segnare
 TAMPONE = 1 * MB        # quanto si tiene in memoria prima di scrivere
 MARGINE = 512 * MB      # spazio che deve comunque restare libero
 
-_attivi: set[int] = set()       # caricamenti che una richiesta sta scrivendo adesso (il pannello è un processo solo)
+_attivi: set[int] = set()       # caricamenti che una richiesta di questo processo sta scrivendo adesso
+_blocchi: int | None = None     # un byte per caricamento, contro l'altro pannello (casa e internet sono due processi sullo stesso archivio)
+
+
+def _occupa(uid: int) -> bool:
+    """Falso se lo sta scrivendo l'altro pannello. Se un processo muore il sistema toglie il blocco da solo.
+    Il file non si chiude mai: chiuderlo toglierebbe tutti i blocchi del processo."""
+    global _blocchi
+    if _blocchi is None:
+        _blocchi = os.open(percorsi.DATI / "caricamenti.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.lockf(_blocchi, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, uid)
+        return True
+    except (BlockingIOError, PermissionError):
+        return False
 
 
 class DaRiprendere(Conflitto):
@@ -61,6 +76,8 @@ async def carica(request: Request, progetto_id: int) -> Response:
         if not primo and offset == 0:
             return _stato(car, None)
         raise DaRiprendere("questo file si sta già caricando", car)
+    if not _occupa(uid):
+        raise DaRiprendere("questo file si sta già caricando", await in_filo(archivio.caricamento, uid))
     _attivi.add(uid)
     try:
         car = await in_filo(archivio.caricamento, uid)      # riletto: aspettando il primo pezzo può essere cambiato
@@ -78,6 +95,7 @@ async def carica(request: Request, progetto_id: int) -> Response:
         return _stato(car, sorgente)
     finally:
         _attivi.discard(uid)
+        fcntl.lockf(_blocchi, fcntl.LOCK_UN, 1, uid)
 
 
 def _stato(car: dict, sorgente: dict | None) -> Response:

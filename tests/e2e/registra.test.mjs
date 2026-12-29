@@ -52,3 +52,18 @@ test("tempo possibile e buchi a fine presa (stato del ponte finto)", async () =>
   delete stato.libero; stato.presa = null; await dice(/per 62 min/);          // ponte vecchio: non dice lo spazio
   assert.deepEqual(p.errori, []);
 });
+
+test("lo stesso errore a un comando nuovo si rivede; uscendo la prova dei livelli si chiude", async () => {
+  const p = await pagina(b); p.setDefaultTimeout(8000);
+  const stato = { schede: [{ id: 0, nome: "Finta", modo: "ASIO", ingressi: 2, uscite: 2, freq: [48000], freq_propria: 48000 }], fatto: 0, errore: null, invio: null, presa: null, ferme: [], libero: 100e9, ultima: null }, comandi = [];
+  let attesa = null;
+  await p.route("**/api/ponte", (r) => {
+    if (r.request().method() === "POST") { const c = r.request().postDataJSON(); comandi.push(c.azione); if (attesa !== "tieni") { stato.fatto++; stato.errore = "la scheda è occupata"; } return r.fulfill({ json: { id: stato.fatto } }); }
+    return r.fulfill({ json: { casa: true, vivo: true, in_attesa: attesa === "tieni" && comandi.at(-1) === "prova" ? "prova" : null, stato } });
+  });
+  await p.vai("registra/1");
+  for (let i = 0; i < 2; i++) { await p.click('text="Prova i livelli"'); await p.waitForSelector(".avviso.errore"); await p.click('[aria-label="Chiudi avviso"]'); await p.waitForTimeout(1200); assert.equal(await p.locator(".avviso.errore").count(), 0); }
+  attesa = "tieni"; stato.errore = null; await p.click('text="Prova i livelli"'); await p.waitForSelector("text=Apro la scheda");
+  await p.evaluate(() => { location.hash = "#/"; }); await finche(() => comandi.at(-1) === "ferma", 5000, "ferma");
+  assert.deepEqual(p.errori, []); await p.context().close();
+});

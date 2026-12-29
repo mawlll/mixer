@@ -52,20 +52,27 @@ class Lavori extends EventTarget {
   aperti = new Map();
   operaioVivo = true;
   collegato = true;
-  #flusso = null; #sonno = 0; #dormeDa = 0;
+  #flusso = null; #sonno = 0; #persoDa = Date.now(); #attesa = 2000;
   /** Il browser concede sei collegamenti in tutto: una finestra nascosta lascia il suo, e tornando si rimette in pari. */
   avvia() {
     if (!document.hidden) this.#apri();
     document.addEventListener("visibilitychange", () => {
       clearTimeout(this.#sonno);
-      if (document.hidden) this.#sonno = setTimeout(() => { this.#flusso?.close(); this.#flusso = null; this.#dormeDa = Date.now(); }, 5000);
-      else if (!this.#flusso) { this.#apri(); this.riallinea(this.#dormeDa); }
+      if (document.hidden) this.#sonno = setTimeout(() => { if (!this.#flusso) return; if (this.collegato) this.#persoDa = Date.now(); this.#flusso.close(); this.#flusso = null; }, 5000);
+      else if (!this.#flusso) { this.#apri(); if (this.collegato) this.riallinea(this.#persoDa); }
     });
   }
   #apri() {
     const s = (this.#flusso = new EventSource("/api/eventi"));
-    s.addEventListener("open", () => { if (!this.collegato) { this.collegato = true; this.riallinea(); } });
-    s.addEventListener("error", () => { if (this.collegato) { this.collegato = false; this.#manda("stato"); } });
+    s.addEventListener("open", () => { this.#attesa = 2000; if (!this.collegato) { this.collegato = true; this.riallinea(this.#persoDa); } });
+    s.addEventListener("error", () => {
+      if (this.collegato) { this.collegato = false; this.#persoDa = Date.now() - 5000; this.#manda("stato"); }
+      if (s.readyState !== EventSource.CLOSED || s !== this.#flusso) return;
+      // a una risposta diversa da 200 (riavvio, tunnel, sessione scaduta) il browser si arrende: si riprova da qui
+      this.#flusso = null;
+      setTimeout(() => { if (!this.#flusso && !document.hidden) this.#apri(); }, this.#attesa);
+      this.#attesa = Math.min(30000, this.#attesa * 2);
+    });
     s.addEventListener("stato", (e) => { this.operaioVivo = JSON.parse(e.data).operaio_vivo !== false; this.#manda("stato"); });
     s.addEventListener("lavoro", (e) => this.ricevi(JSON.parse(e.data)));
   }

@@ -56,3 +56,14 @@ test("Password per internet: si imposta, si cambia, si toglie; mai restituita", 
   await p.waitForSelector('text="Imposta la password"'); assert.equal((await api("/accesso")).nome, null);
   puliti(p);
 });
+
+test("Il file appena caricato resta scelto; dopo la conversione il pulsante si spegne", async () => {
+  const p = await pagina(b); await p.vai("converti");
+  await p.locator("input[type=file]").setInputFiles({ name: "scelta.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(210000, 9) });
+  const casella = p.getByLabel("Scegli scelta.mp3"), vai = p.locator(".pulsante.primo"); await casella.waitFor();
+  await finche(() => casella.isChecked(), 15000, "scelto da solo"); assert.equal(await p.locator(".invii .invio").count(), 0);
+  const prima = (await api("/lavori?limite=200")).filter((x) => x.tipo === "converti").length;
+  await vai.click(); await finche(async () => (await api("/lavori?limite=200")).filter((x) => x.tipo === "converti").length === prima + 1, 8000, "una conversione");
+  await finche(() => vai.isDisabled(), 5000, "pulsante spento"); await p.waitForTimeout(400); assert.equal(await vai.isDisabled(), true);
+  puliti(p);
+});

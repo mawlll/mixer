@@ -441,7 +441,11 @@ def _profilo(x: np.ndarray, finestra: np.ndarray, da: float | None, a: float | N
         tratto = x[round(da * FS):round(a * FS)]
         if len(tratto) < 0.2 * FS:
             raise ErroreLavoro("il tratto di solo rumore è fuori dalla traccia o troppo corto")
-        return (np.abs(_quadri(tratto, finestra)) ** 2).sum(axis=2).mean(axis=0).astype(np.float64)
+        quanti, somma = (len(tratto) - _FFT) // _SALTO + 1, 0.0
+        for i in range(0, quanti, 1000):                # a pezzi: un tratto può durare ore
+            fine = (min(quanti, i + 1000) - 1) * _SALTO + _FFT
+            somma = somma + (np.abs(_quadri(tratto[i * _SALTO:fine], finestra)) ** 2).sum(axis=(0, 2), dtype=np.float64)
+        return somma / quanti
     medie = []
     for i in range(0, len(x), FS * 20):
         avanza(i / len(x), "ascolto il rumore di fondo")

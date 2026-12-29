@@ -673,7 +673,12 @@ def versione_crea(brano_id: int, parametri: Mapping[str, Any], nome: str, origin
             raise Conflitto("il brano non è ancora pronto")
         if padre_id is not None and _viva(c, "versioni", padre_id)["brano_id"] != brano_id:
             raise ErroreSchema([{"campo": "padre_id", "errore": "la versione di partenza è di un altro brano"}])
-        puliti = schema.valida(parametri, ruoli(brano_id))
+        noti = ruoli(brano_id)
+        if padre_id is not None and isinstance(parametri, Mapping) and isinstance(parametri.get("tracce"), Mapping):
+            # chi salva una modifica può non sapere di tracce appena nate: entrano mute, o raddoppierebbero il suono
+            nate = {str(t): {**schema.predefiniti_traccia(r), "mute": True} for t, r in noti.items() if str(t) not in {str(k) for k in parametri["tracce"]}}
+            parametri = {**parametri, "tracce": {**parametri["tracce"], **nate}}
+        puliti = schema.valida(parametri, noti)
         rif = puliti["master"]["abbina"]
         if rif["attivo"]:
             _riferimento(c, rif["riferimento_id"], "master.abbina.riferimento_id")
@@ -837,9 +842,12 @@ def lavoro(lavoro_id: int) -> dict:
     return _riga(r)
 
 
-def lavori(progetto_id: int | None = None, brano_id: int | None = None, aperti: bool = False, limite: int = 100) -> list[dict]:
+def lavori(progetto_id: int | None = None, brano_id: int | None = None, aperti: bool = False, limite: int = 100, tipo: str | None = None) -> list[dict]:
     """Dal più recente."""
     dove, valori = ["1=1"], []
+    if tipo is not None:
+        dove.append("tipo=?")
+        valori.append(tipo)
     for campo, v in (("progetto_id", progetto_id), ("brano_id", brano_id)):
         if v is not None:
             dove.append(f"{campo}=?")
@@ -959,8 +967,10 @@ def lavori_recupera() -> dict[str, int]:
                 c.execute("UPDATE lavori SET stato='in_coda', progresso=0, forza=0, messaggio='ripreso dopo un riavvio' WHERE id=? AND stato IN ('in_corso','in_attesa')",
                           (r["id"],))
                 conti["in_coda"] += 1
-        c.execute("DELETE FROM lavori WHERE stato IN ('fatto','errore','annullato') AND id NOT IN (SELECT id FROM lavori ORDER BY id DESC LIMIT ?)",
-                  (LAVORI_TENUTI,))
+        # restano anche le proposte di taglio di ogni registrazione e i file convertiti ancora da scaricare: vivono solo qui
+        c.execute("DELETE FROM lavori WHERE stato IN ('fatto','errore','annullato') AND id NOT IN (SELECT id FROM lavori ORDER BY id DESC LIMIT ?)"
+                  " AND id NOT IN (SELECT MAX(id) FROM lavori WHERE tipo='trova_brani' AND stato='fatto' AND sorgente_id IN (SELECT id FROM sorgenti) GROUP BY sorgente_id)"
+                  " AND NOT (tipo='converti' AND stato='fatto' AND COALESCE(finito, 0) > ?)", (LAVORI_TENUTI, time.time() - GIORNI_CONVERTITI * 86400))
     appoggio = percorsi.AUDIO / "_lavori"
     for p in appoggio.iterdir() if appoggio.is_dir() else ():
         if p.is_dir() and p.name[:1] == "l" and p.name[1:].isdigit():

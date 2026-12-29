@@ -1,5 +1,5 @@
 // Avvio, testata e passaggio fra le pagine (indirizzi #/…).
-import { h, svuota, pulsante, finestra, avvisa } from "./dom.js";
+import { h, svuota, pulsante, finestra, avvisa, avvisaErrore } from "./dom.js";
 import { lavori, NOMI_LAVORI, aperto } from "./api.js";
 import { cambiaLuce } from "./tela.js";
 import { inviiAperti } from "./carica.js";
@@ -56,7 +56,8 @@ async function lascia() {
   const mia = (uscita = [...document.querySelectorAll("dialog[open]")].at(-1)), r = await risposta;
   if (uscita === mia) uscita = null;
   if (r === "butta") { pagina.butta?.(); return true; }
-  return r === "salva" ? pagina.salva() : false;
+  if (r !== "salva") return false;
+  try { return await pagina.salva(); } catch (e) { avvisaErrore(e); return false; }
 }
 async function vai() {
   if (ignora) { ignora = false; return; }

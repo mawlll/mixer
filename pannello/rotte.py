@@ -315,7 +315,7 @@ def lavori(r):
     def uno(nome: str) -> int | None:
         v = r.query_params.get(nome)
         return archivio.id_valido(v) if v else None
-    return archivio.lavori(uno("progetto"), uno("brano"), acceso(r, "aperti"), intero(r, "limite", 100, 1, archivio.LAVORI_TENUTI))
+    return archivio.lavori(uno("progetto"), uno("brano"), acceso(r, "aperti"), intero(r, "limite", 100, 1, archivio.LAVORI_TENUTI), r.query_params.get("tipo"))
 
 
 @rotta("POST", "/lavori", corpo=True)

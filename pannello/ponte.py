@@ -12,9 +12,13 @@ from comune.errori import Conflitto, ErroreSchema, ErroreUtente
 from . import accesso, caricamenti
 
 VIVO_S = 6
+VECCHIO_S = 30          # un comando che nessuno ha preso per tanto così non apre più un microfono
+SOLA_S = 90             # la prova dei livelli senza nessuno che guarda si chiude: una pagina nascosta chiede ancora ogni minuto
 _serratura = threading.Lock()
 _stato: dict | None = None
 _visto = 0.0
+_chiesto = 0.0                             # quando è arrivato il comando in attesa
+_letto = time.monotonic()                  # ultima volta che la pagina Registra ha chiesto
 _comando: dict | None = None
 _numero = int(time.time() * 1000)          # mai uguale a quelli di prima di un riavvio
 
@@ -29,20 +33,28 @@ def _vivo() -> bool:
 
 
 def battito(dati: dict) -> dict:
-    global _stato, _visto, _comando
+    global _stato, _visto, _comando, _numero
     _solo_casa()
     if not isinstance(dati, dict) or not isinstance(dati.get("schede"), list) or len(dati["schede"]) > 200:
         raise ErroreSchema([{"campo": "schede", "errore": "stato del ponte non valido"}])
     with _serratura:
+        vecchio = not _vivo() and time.monotonic() - _chiesto > VECCHIO_S
         _stato, _visto = dati, time.monotonic()
-        if _comando and dati.get("fatto") == _comando["id"]:
+        # tornato dopo essere stato spento: un microfono non si accende per un comando di allora
+        if _comando and (dati.get("fatto") == _comando["id"] or (vecchio and _comando["azione"] in ("prova", "registra"))):
             _comando = None
+        presa = dati.get("presa")
+        if not _comando and isinstance(presa, dict) and not presa.get("registra") and time.monotonic() - _letto > SOLA_S:
+            _numero += 1
+            _comando = {"id": _numero, "azione": "ferma"}
         return {"comando": _comando}
 
 
 def leggi() -> dict:
+    global _letto
     if accesso.DA_INTERNET:
         return {"casa": False, "vivo": False}
+    _letto = time.monotonic()
     try:
         libero = max(0, shutil.disk_usage(percorsi.AUDIO).free - caricamenti.MARGINE)      # quanto può ancora ricevere
     except OSError:
@@ -58,7 +70,7 @@ def _intero(v, nome: str, da: int, a: int) -> int:
 
 
 def comanda(d: dict) -> dict:
-    global _comando, _numero
+    global _comando, _numero, _chiesto
     _solo_casa()
     ammessi = {"azione", "scheda", "uscita", "canali", "freq", "progetto_id", "nome", "resa_id"}
     if not isinstance(d, dict) or set(d) - ammessi or d.get("azione") not in ("prova", "registra", "ferma", "aggiorna", "rimanda"):
@@ -87,5 +99,5 @@ def comanda(d: dict) -> dict:
         if _comando and c["azione"] != "ferma":
             raise Conflitto("il ponte sta ancora eseguendo il comando di prima")
         _numero += 1
-        _comando = {"id": _numero, **c}
+        _comando, _chiesto = {"id": _numero, **c}, time.monotonic()
         return {"id": _numero}

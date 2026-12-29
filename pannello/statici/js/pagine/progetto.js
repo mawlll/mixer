@@ -102,7 +102,7 @@ export async function apri([id]) {
   function manda(file) { if (!file.length) return; for (const i of accoda(id, file)) segui(i); mostraInvii(); }
   function segui(i) { i.addEventListener("cambia", passo); }
   function passo(e) {
-    if (e.target.stato === "finito") { const l = invii.get(id); l.splice(l.indexOf(e.target), 1); fraPoco(); }
+    if (e.target.stato === "finito") fraPoco();
     if (e.target.stato === "invio") aggiornaInvio(e.target); else mostraInvii();
   }
   const righe = new Map();

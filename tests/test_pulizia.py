@@ -223,3 +223,10 @@ def test_a_tratti_senza_giunte(monkeypatch):
     ronzio = (0.02 * np.sin(2 * np.pi * 50 * np.arange(len(x)) / FS)).astype(np.float32)[:, None]
     y, _ = pulizia._a_tratti(lambda z, a: pulizia.togli_ronzio(z, 50, 4, avanza=a), x + ronzio, lambda *_: None)
     assert db((y - x)[2 * FS:-2 * FS]) < db(np.repeat(ronzio, 2, 1)) - 6
+
+
+def test_profilo_a_pezzi_uguale_a_uno_solo():
+    x = (np.random.default_rng(3).standard_normal((FS * 45, 2)) * 0.01).astype(np.float32)
+    finestra = np.sqrt(np.hanning(pulizia._FFT + 1)[:-1])
+    intero = (np.abs(pulizia._quadri(x[FS:FS * 44], finestra)) ** 2).sum(axis=2).mean(axis=0)
+    assert np.allclose(pulizia._profilo(x, finestra, 1.0, 44.0, lambda *a: None), intero, rtol=1e-4)

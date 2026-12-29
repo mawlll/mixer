@@ -34,6 +34,7 @@ MUTA_S = 5                          # senza un blocco per tanto così, la scheda
 SICURO_S, SPAZIO_S = 5, 10          # ogni quanto audio si riscrive la testata del WAV; ogni quanto si guarda il disco
 RISERVA = 200 * 1024 * 1024         # sotto, la registrazione si ferma e si salva
 FREQUENZE = (44100, 48000, 88200, 96000, 192000)
+MUTI_S = {"WASAPI": 0.02, "ALSA": 0.1}
 MODI = {"ASIO": 0, "Windows WASAPI": 1, "Windows WDM-KS": 2}      # MME e DirectSound ricampionano di nascosto: restano fuori
 if sys.platform != "win32":
     MODI = {"ASIO": 0, "ALSA": 1, "Core Audio": 1}
@@ -283,7 +284,8 @@ class Presa:
         self.buchi, self.mancano, self.guardato = [], 0, time.monotonic()       # secondi dei buchi; campioni buttati ancora da rimettere come zeri
         self.arrivati, self.contati, self.orologio, self.sbagliata = 0, 0, deque(maxlen=8), False
         asio, wasapi = s["modo"] == "ASIO", s["modo"] == "WASAPI"
-        self.sporchi = self.freq // 50 if wasapi else 0         # i primi 10 ms possono essere rumore a tutto volume: silenzio, senza spostare il resto
+        # appena aperta la scheda può dare un colpo a tutto volume (WASAPI 10 ms, un microfono ALSA che si accende 33): silenzio, senza spostare il resto
+        self.sporchi = round(self.freq * MUTI_S.get(s["modo"], 0))
         extra = None
         if asio:
             extra = sd.AsioSettings(channel_selectors=self.quali)
@@ -319,9 +321,13 @@ class Presa:
         try:
             self.flusso.start()
             self.visto = time.monotonic()          # aprirla può metterci secondi
-        except sd.PortAudioError as e:
+        except BaseException as e:              # anche Ctrl+C: la scheda non resta aperta, né un file vuoto sul disco
             self.ferma()
-            raise Guasto(spiega(e, self.freq))
+            if dove:
+                dove.unlink(missing_ok=True)
+            if isinstance(e, sd.PortAudioError):
+                raise Guasto(spiega(e, self.freq)) from e
+            raise
 
     # nel filo della scheda: niente disco, niente attese
     def _giro(self, *a):
@@ -476,6 +482,7 @@ class Ponte:
     def __init__(self, studio: Studio):
         self.studio, self.schede, self.presa, self.nota, self.errore = studio, schede(), None, "", None
         self.invio: dict | None = None
+        self.serratura, self.ancora = threading.Lock(), False       # `ancora`: una presa finita mentre se ne mandava un'altra
         self.fatto = 0          # ultimo comando eseguito
         self.ultima: dict | None = None         # ultima presa, solo se ha buchi
         REGISTRAZIONI.mkdir(parents=True, exist_ok=True)
@@ -582,15 +589,31 @@ class Ponte:
             self.manda_ferme()
 
     def manda_ferme(self):
-        if not (self.invio and self.invio["frazione"] < 1):
+        with self.serratura:
+            if self.invio and self.invio["frazione"] < 1:
+                self.ancora = True
+                return
             self.invio = {"nome": "", "frazione": 0.0}
-            threading.Thread(target=self._manda, daemon=True).start()
+        threading.Thread(target=self._manda, daemon=True).start()
 
     def _manda(self):
+        rifiutate = set()
+        while True:
+            try:
+                self._manda_tutte(rifiutate)
+            except Exception as e:              # senza questo l'invio resterebbe «in corso» per sempre
+                self.errore = f"invio non riuscito, la registrazione resta sul computer: {type(e).__name__}"
+            with self.serratura:
+                if not self.ancora:
+                    self.invio = {"nome": self.invio["nome"], "frazione": 1.0}
+                    return
+                self.ancora = False
+
+    def _manda_tutte(self, rifiutate: set):
         try:
             for j in sorted(REGISTRAZIONI.glob("*.json")):
                 f = j.with_suffix(".wav")
-                if self.presa and self.presa.dove == f:
+                if j in rifiutate or (self.presa and self.presa.dove == f):
                     continue
                 d = json.loads(j.read_text("utf-8"))
                 if not f.is_file() or f.stat().st_size <= 80:
@@ -603,12 +626,12 @@ class Ponte:
                     self.studio.manda(f, d["progetto_id"], d["nome"] + ".wav", lambda x: self.invio.update(frazione=min(x, 0.999)))
                 except Guasto as e:     # questa no (per esempio oltre 4 GB): le altre partono lo stesso
                     self.errore = (self.errore + ". " if self.errore else "") + f"«{d['nome']}» non inviata, resta sul computer: {e}"
+                    rifiutate.add(j)
                     continue
                 j.unlink()          # solo adesso: il pannello ha detto di avere tutto il file
                 f.unlink()
         except (Guasto, OSError, ValueError, http.client.HTTPException) as e:
             self.errore = (self.errore + ". " if self.errore else "") + f"invio non riuscito, la registrazione resta sul computer: {e}"
-        self.invio = {"nome": self.invio["nome"], "frazione": 1.0}
 
 
 def una_copia_sola():
