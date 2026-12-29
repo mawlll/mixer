@@ -39,12 +39,14 @@ def _prendi(g: tuple[int, ...]) -> str:
     return f"pan={'mono' if len(g) == 1 else 'stereo'}|" + "|".join(f"c{i}=c{c}" for i, c in enumerate(g))
 
 
-def volume_pari(analisi: dict | None) -> float:
-    """dB da dare perché il file stia a -16 LUFS, tutto insieme: la dinamica non si tocca e il picco vero resta sotto -1,5."""
+def volume_pari(analisi: dict | None, canali: int) -> float:
+    """dB da dare perché il file stia a -16 LUFS, tutto insieme: la dinamica non si tocca e il picco vero resta sotto -1,5.
+
+    -16 è come si sente da due casse: un file mono suona da tutte e due, cioè 3 dB più forte di quello che dice la misura."""
     a = analisi or {}
     if a.get("lufs") is None or a.get("picco_vero_db") is None:
         return 0.0
-    return round(min(VOLUME_LUFS - a["lufs"], VOLUME_PICCO_DB - a["picco_vero_db"]), 2)
+    return round(min(VOLUME_LUFS - a["lufs"] - (3.01 if canali == 1 else 0.0), VOLUME_PICCO_DB - a["picco_vero_db"]), 2)
 
 
 def _argomenti(info: dict, p: dict, gruppo: tuple[int, ...] | None, guadagno_db: float, copertina: bool) -> list[str]:
@@ -101,7 +103,7 @@ def converti(ingresso: Path, cartella: Path, nome: str, p: dict, analisi: dict |
     divisi = p["canali"] in ("separati", "coppie") and canali > 1
     if formato == "flac" and canali > 8 and p["canali"] == "come_sono":
         raise ErroreLavoro("un FLAC tiene al massimo 8 canali: scegli WAV, oppure un file per canale")
-    guadagno = volume_pari(analisi) if p["volume"] else 0.0
+    guadagno = volume_pari(analisi, canali) if p["volume"] else 0.0
     larghezza = (info["bit"] or 24) / 8 if formato != "wav32f" else 4
     io_audio.spazio_libero(cartella, (info["durata_s"] or 0) * max(p["freq"] or 0, info["freq"]) * canali * max(larghezza, 3) * (2 if divisi else 1))
     est = ESTENSIONE[formato]

@@ -74,13 +74,13 @@ def _k_biquad(x, coef, z):
 
 
 @njit(cache=True, nogil=True)
-def _k_compressore(x, soglia, s, k, ca, cr, trucco, mix, R):
+def _k_compressore(x, ascolto, soglia, s, k, ca, cr, trucco, mix, R):
     massimo = 0.0
     canali = x.shape[1]
     for i in range(x.shape[0]):
         a = 1e-8
         for c in range(canali):
-            a = max(a, abs(x[i, c]))
+            a = max(a, abs(ascolto[i, c]))
         o = 20.0 * math.log10(a) - soglia
         if 2 * o <= -k:
             r = 0.0
@@ -293,15 +293,18 @@ class Gate(Stadio):
 
 
 class Compressore(Stadio):
-    """`riduzione` = la massima vista finora, in dB."""
+    """`riduzione` = la massima vista finora, in dB. Con `ascolta_da_hz` il rivelatore sente una copia senza i bassi
+    (passa alto a 12 dB/ottava); il guadagno va sempre sul segnale intero."""
     def __init__(self, p: dict):
+        hz = p.get("ascolta_da_hz", 0)
+        self._f = Biquad(biquad_filtro("passa_alto", hz, 12)) if hz > 0 else None
         self._p = (float(p["soglia_db"]), 1 - 1 / p["rapporto"], float(p["ginocchio_db"]), _coef(p["attacco_ms"]),
                    _coef(p["rilascio_ms"]), float(p["trucco_db"]), float(p["mix"]))
         self._R = 0.0
         self.riduzione = 0.0
 
     def elabora(self, x):
-        self._R, m = _k_compressore(x, *self._p, self._R)
+        self._R, m = _k_compressore(x, self._f.elabora(x.copy()) if self._f else x, *self._p, self._R)
         self.riduzione = max(self.riduzione, m)
         return x
 

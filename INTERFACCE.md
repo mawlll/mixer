@@ -8,7 +8,7 @@ Il codice in `comune/` è già scritto e provato: qui c'è come usarlo, più le 
 - `SPENTO_DB = -60`: fader, mandata, livello o punto di automazione a −60 (o meno, come somma) = **silenzio vero**.
 - Progresso e annullo sono la stessa cosa: `avanza(frazione, messaggio="")` (`comune.avanzamento`), da chiamare **almeno ogni 2 s**. Se l'utente ha annullato solleva `Annullato`: non catturarla (attenzione agli `except Exception`: `Annullato` è una `Exception`). Con sottoprocessi: ciclo `poll()` + `avanza`, e `kill()` in `finally`.
 - Errore spiegabile all'utente: `ErroreLavoro("testo in italiano, senza percorsi")`. Ogni altra eccezione è un difetto: l'operaio la registra e all'utente dice una frase generica.
-- **Memoria**: 20 minuti stereo float32 = 460 MB. Il mixer tiene una traccia per volta e somma nei bus; chi analizza file interi legge a blocchi.
+- **Memoria**: 20 minuti stereo float32 = 460 MB, un'ora 1,4 GB. Gli array lunghi quanto il brano si chiedono a `io_audio.vuoto`: oltre 400 MB stanno su disco. Mai copie intere (`np.abs(x)`, `x.copy()`, `astype`): a blocchi, o `io_audio.copia/picco/mono`. Il mixer tiene una traccia per volta e somma nei bus; chi analizza file interi legge a blocchi.
 - `/sorgenti` è in sola lettura e nessuno ci scrive. Le scritture finali in `/audio` le fa `archivio` (sposta dalla cartella d'appoggio).
 - Variabili: `MIXAGGIO_DATI`, `MIXAGGIO_AUDIO`, `MIXAGGIO_SORGENTI`, `MIXAGGIO_MODELLI=/modelli`, `DEEP_FILTER=/usr/local/bin/deep-filter`, `SEMAFORO_GPU` (facoltativa, vuota di serie).
 
@@ -27,7 +27,7 @@ AvanzaLavoro(lavoro_id, passo_s=0.5)              # quello vero, lo crea operaio
 
 ### schema.py
 ```python
-FREQ_LAVORO=48000  DURATA_MAX_BRANO_S=1200  ANTEPRIMA_MAX_S=120  TRACCE_MAX=64  SPENTO_DB=-60.0
+FREQ_LAVORO=48000  DURATA_MAX_BRANO_S=86400  ANTEPRIMA_MAX_S=120  TRACCE_MAX=64  SPENTO_DB=-60.0
 BUS=("voci","batteria","strumenti")  DESTINAZIONI=BUS+("master",)  STILI=("naturale","calda","moderna")
 FORMATI=("wav16","wav24","flac","mp3","tracce_zip")   RUOLI: dict   RUOLO_DA_DEMUCS: dict   LAVORI: dict
 predefiniti_traccia(ruolo) -> dict

@@ -28,7 +28,9 @@ from . import analisi, effetti, io_audio
 
 FS = 48000
 CENTRI = np.array(analisi.TERZI)
+_SIBILO = butter(2, 5500, "highpass", fs=FS, output="sos")
 _N = 8192
+_MONO_DB = 10 * math.log10(0.5)  # una traccia mono al centro esce dal pan a -3,01 dB per lato
 _ATTESO_LUFS = -20.0            # volume della voce (o del mix stereo) prima del master: tanto margine, nessun picco
 
 # Equilibrio di un disco rock finito, terzi d'ottava rispetto alla media 500-2000 Hz: è la media misurata su cinque
@@ -119,6 +121,7 @@ class Canale:
     picco_db: float = -120.0
     cresta_db: float = 0.0
     correlazione: float | None = None
+    mono: bool = False
     terzi: np.ndarray = field(default_factory=lambda: np.full(31, -120.0))
     risonanze: list = field(default_factory=list)
     picchi: np.ndarray = field(default_factory=lambda: np.zeros(0))         # dB, uno ogni 50 ms, solo dove suona
@@ -148,7 +151,6 @@ def _misura(c: Canale, avanza: Avanza) -> None:
     m = analisi.Misuratore(info.canali, tutto=False)
     freq = np.arange(_N // 2 + 1) * FS / _N
     terzi, finestra = analisi.matrice_terzi(freq), np.hanning(_N).astype(np.float32)
-    alto = butter(2, 5500, "highpass", fs=FS, output="sos")
     stato, resto = np.zeros((1, 2, info.canali)), np.zeros((0, info.canali), np.float32)
     picchi, sibilo, bande = [], [], []
     letti = 0
@@ -158,7 +160,7 @@ def _misura(c: Canale, avanza: Avanza) -> None:
         k = np.arange(0, len(x), 2400)
         picchi.append(np.maximum.reduceat(np.abs(x).max(axis=1), k))
         if c.ruolo in ("voce", "cori"):
-            y, stato = sosfilt(alto, x, axis=0, zi=stato)
+            y, stato = sosfilt(_SIBILO, x, axis=0, zi=stato)
             sibilo.append(np.maximum.reduceat(np.abs(y).max(axis=1), k))
         z = np.concatenate([resto, x])
         n = len(z) // _N
@@ -171,13 +173,15 @@ def _misura(c: Canale, avanza: Avanza) -> None:
     b = m.base()
     c.lufs = b["lufs"] if b["lufs"] is not None else -70.0
     c.picco_db, c.cresta_db, c.correlazione = b["picco_db"], b["cresta_db"], b["correlazione"]
-    c.terzi, c.risonanze, c.energia = np.array(b["spettro"]["db"]), m.risonanze(4), m.energie_k
+    c.mono = info.canali == 1
+    mono = _MONO_DB if c.mono else 0.0
+    c.terzi, c.risonanze, c.energia = np.array(b["spettro"]["db"]) + mono, m.risonanze(4), m.energie_k
     v = 20 * np.log10(np.concatenate(picchi) + 1e-8) if picchi else np.zeros(0)
     vivo = v > max(-80.0, v.max(initial=-120) - 40)
     c.picchi = v[vivo]
     if sibilo:
         c.sibilo = (20 * np.log10(np.concatenate(sibilo) + 1e-8))[vivo]
-    c.bande = 10 * np.log10(np.concatenate(bande) + 1e-13) if bande else np.zeros((0, 31))
+    c.bande = 10 * np.log10(np.concatenate(bande) + 1e-13) + mono if bande else np.zeros((0, 31))
 
 
 # ------------------------------------------------------------------------------ motivi
@@ -396,9 +400,13 @@ class _Versione:
         p = self.t(c)
         return effetti.eq(effetti.filtro(c.estratto, p["hpf"], "passa_alto"), p["eq"])
 
+    def _a_due(self, c: Canale, x: np.ndarray) -> np.ndarray:
+        """Su due canali col pan vero, come nel mixer (`effetti.pan` lavora su una copia)."""
+        pan = self.t(c)["pan"]
+        return x if x.shape[1] == 2 and pan == 0 else effetti.pan(x, pan)
+
     def _nella_somma(self, c: Canale) -> np.ndarray:
-        x = self._in_catena(c)
-        x = np.repeat(x, 2, axis=1) if x.shape[1] == 1 else x
+        x = self._a_due(c, self._in_catena(c))
         g = 10 ** (max(-59.0, min(24.0, self.t(c)["gain_db"])) / 20)
         return x * np.float32(-g if self.t(c)["inverti_fase"] else g)
 
@@ -556,7 +564,6 @@ class _Versione:
                                     f"i colpi forti escono di {_it(escursione)} dB su quelli medi: rapporto {_it(k['rapporto'])}:1, {quanto}"
                                     + (", poco perché è una parte separata." if c.separata else "."), ("scarto fra colpi forti e medi", escursione, "dB"))
             self._gate(c)
-            self._sibilanti(c)
             self._saturazione(c)
 
     def _gate(self, c: Canale) -> None:
@@ -571,6 +578,18 @@ class _Versione:
                     f"fra un colpo e l'altro entra il resto della batteria: si abbassa di {_it(self.car['gate_db'], 0)} dB, senza chiudere del tutto.",
                     ("scarto fra colpi e rientri", alto - basso, "dB"))
 
+    def _sibilo_in_catena(self, c: Canale, freq: float, alto: float) -> float:
+        """Di quanti dB eq e compressore spostano le esse prima che arrivino al de-esser. Dal tratto di prova si impara
+        quanto si sposta ogni livello, e lo si applica a tutto il brano: le esse di un ritornello forte sono anche più compresse."""
+        if c.estratto is not None:
+            prima, dopo = (_picchi(sosfilt(_SIBILO, x, axis=0)) for x in
+                           (c.estratto, effetti.compressore(self._in_catena(c), self.t(c)["compressore"])[0]))
+            ordine = np.argsort(prima)
+            sposta = np.convolve(np.pad((dopo - prima)[ordine], 5, mode="edge"), np.ones(11) / 11, "valid")
+            posto = np.clip(np.searchsorted(prima[ordine], c.sibilo), 0, len(ordine) - 1)
+            return float(np.percentile(c.sibilo + sposta[posto], 97)) - alto
+        return risposta_eq_db(self.t(c)["eq"], freq)
+
     def _sibilanti(self, c: Canale) -> None:
         if c.ruolo not in ("voce", "cori") or not len(c.sibilo):
             return
@@ -581,9 +600,14 @@ class _Versione:
         dentro = (CENTRI >= 5000) & (CENTRI <= 9000)
         freq = float(CENTRI[dentro][int(np.argmax(c.terzi[dentro]))])
         d = self.t(c)["deesser"]
+        alto += self._sibilo_in_catena(c, freq, alto)
         d.update(attivo=True, freq=max(4500.0, round(freq * 0.85)), soglia_db=round(max(-60, min(0, alto - 6)), 1), max_db=3.0 if c.separata else round(3 + 3 * self.car["mano"], 1))
         self.motivi(c.id, "De-esser", f"tracce.{c.id}.deesser.soglia_db", d["soglia_db"], "dB",
                     f"le esse saltano fuori intorno a {_hz(freq)}: si abbassano solo quando arrivano.", ("esse rispetto alla voce", rapporto, "dB"))
+
+    def sibilanti(self) -> None:
+        for c in self.canali:
+            self._sibilanti(c)
 
     def _saturazione(self, c: Canale) -> None:
         if c.ruolo not in self.car["saturazione"]:
@@ -659,7 +683,7 @@ class _Versione:
         if not batteria:
             return
         k = self.p["bus"]["batteria"]["compressore"]
-        livelli = [c.p(95) + self.t(c)["gain_db"] for c in batteria]
+        livelli = [c.p(95) + self.t(c)["gain_db"] + (_MONO_DB if c.mono else 0) for c in batteria]
         picco = 10 * math.log10(sum(10 ** (v / 10) for v in livelli))
         vera = len(batteria) > 1
         if self.stile == "moderna":
@@ -697,8 +721,10 @@ class _Versione:
             t = (np.flatnonzero(canta) + 0.5) * n / 10
             db = np.clip(-forza_c * scarti, -tetto, tetto)
             db = np.convolve(np.pad(db, 1, mode="edge"), [0.25, 0.5, 0.25], "valid")
-            punti = _semplifica([(float(a), float(b)) for a, b in zip(t, db)], 0.4)
-            self.t(c)["automazione"] = [{"t": round(a, 2), "db": round(b, 1)} for a, b in punti[:schema.AUTOMAZIONE_MAX_PUNTI]]
+            tutti, errore = [(float(a), float(b)) for a, b in zip(t, db)], 0.4
+            while len(punti := _semplifica(tutti, errore)) > schema.AUTOMAZIONE_MAX_PUNTI:      # brano di ore: meno fine, mai troncata
+                errore *= 1.5
+            self.t(c)["automazione"] = [{"t": round(a, 2), "db": round(b, 1)} for a, b in punti]
             self.motivi(c.id, "Fader che segue la voce", f"tracce.{c.id}.automazione", len(punti), "punti",
                         f"alza le frasi piane e trattiene quelle forti, al massimo di {_it(float(np.abs(db).max()))} dB: meno lavoro per il compressore.",
                         ("escursione fra le frasi", escursione, "dB"))
@@ -756,7 +782,7 @@ class _Versione:
             m["abbina"] = {"attivo": True, "riferimento_id": ctx["riferimento_id"], "intensita": car["abbina"]}
             distanza = float(np.sqrt(np.mean((_a_zero(spettro) - _a_zero(ctx["riferimento"]))[5:28] ** 2)))
             self.motivi("master", "Abbina al riferimento", "master.abbina.intensita", car["abbina"], "",
-                        "avvicina timbro e livello al brano che hai scelto, solo in parte: copiarlo del tutto snaturerebbe la registrazione.",
+                        "avvicina il timbro al brano che hai scelto, solo in parte: copiarlo del tutto snaturerebbe la registrazione. Il volume lo decide «Volume finale».",
                         ("distanza media di timbro", distanza, "dB"))
         else:
             meta = ctx["riferimento"] if ctx["riferimento"] is not None else CURVA_DISCO
@@ -795,9 +821,8 @@ class _Versione:
         for c in self.canali:
             if c.estratto is None:
                 continue
-            x = c.estratto if c.estratto.shape[1] == 2 else np.repeat(c.estratto, 2, axis=1)
-            segno = -1 if self.t(c)["inverti_fase"] else 1
-            somma = x * (segno * 10 ** (self.t(c)["gain_db"] / 20)) if somma is None else somma + x * (segno * 10 ** (self.t(c)["gain_db"] / 20))
+            x = self._a_due(c, c.estratto) * ((-1 if self.t(c)["inverti_fase"] else 1) * 10 ** (self.t(c)["gain_db"] / 20))
+            somma = x if somma is None else somma + x
         if somma is None:
             return None
         b = analisi.misura_traccia(somma.astype(np.float32))
@@ -811,9 +836,10 @@ class _Versione:
         for c in self.canali:
             intera[:len(c.energia)] += c.energia * 10 ** (self.t(c)["gain_db"] / 10)
         tutto = analisi.lufs_da_quarti(intera)
+        picchi = [c.picco_db + self.t(c)["gain_db"] + (20 * math.log10(math.cos((1 - abs(self.t(c)["pan"])) * math.pi / 4)) if c.mono else 0) for c in self.canali]
         return {"lufs": b["lufs"] if tutto is None else min(tutto, b["lufs"]),
                 "picco_qui": b["picco_db"], "lufs_qui": b["lufs"], "somma": somma.astype(np.float32),
-                "picco": max(b["picco_db"], max(c.picco_db + self.t(c)["gain_db"] for c in self.canali)), "cresta": b["cresta_db"], "corr": b["correlazione"], "p95": float(np.percentile(v, 95)),
+                "picco": max(b["picco_db"], *picchi), "cresta": b["cresta_db"], "corr": b["correlazione"], "p95": float(np.percentile(v, 95)),
                 "p50": float(np.percentile(v, 50)), "lato_bassi": 10 * math.log10((lato + 1e-12) / (centro + 1e-12))}
 
     def _colla(self, provino: dict) -> None:
@@ -824,10 +850,10 @@ class _Versione:
                         ("distanza fra picchi e media", provino["cresta"], "dB"))
             return
         k = self.p["master"]["compressore"]
-        k.update(attivo=True, rapporto=rapporto, soglia_db=0.0, attacco_ms=attacco, rilascio_ms=rilascio, ginocchio_db=9.0, trucco_db=0.0, mix=1.0)
+        k.update(attivo=True, rapporto=rapporto, soglia_db=0.0, attacco_ms=attacco, rilascio_ms=rilascio, ginocchio_db=9.0, trucco_db=0.0, mix=1.0, ascolta_da_hz=100.0)
         k["soglia_db"], tolti, _ = _cerca_soglia(effetti.eq(provino["somma"], self.p["master"]["eq"]), k, riduzione)
         self.motivi("master", "Compressore", "master.compressore.soglia_db", k["soglia_db"], "dB",
-                    f"{_it(tolti)} dB in meno nei momenti forti, misurati sul mezzo minuto più forte, con attacco lento: tiene insieme il gruppo e lascia passare i colpi.", ("distanza fra picchi e media", provino["cresta"], "dB"))
+                    f"{_it(tolti)} dB in meno nei momenti forti, misurati sul mezzo minuto più forte, con attacco lento: tiene insieme il gruppo e lascia passare i colpi. Ascolta solo sopra i 100 Hz: la cassa non fa abbassare tutto il resto.", ("distanza fra picchi e media", provino["cresta"], "dB"))
 
     def _larghezza(self, provino: dict) -> None:
         m, corr = self.p["master"], provino["corr"]
@@ -877,9 +903,14 @@ class _Versione:
         self.motivi("master", "Limiter", "master.limiter.tetto_db", tetto, "dBTP", "un decibel di margine: gli MP3 e i servizi di ascolto non distorcono.")
 
 
+def _picchi(x: np.ndarray) -> np.ndarray:
+    """Picco in dB di ogni 50 ms."""
+    return 20 * np.log10(np.maximum.reduceat(np.abs(x).max(axis=1), np.arange(0, len(x), 2400)) + 1e-8)
+
+
 def _blocchi_forti(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(picco in dB di ogni 50 ms, quali sono il 5% più forte). I silenzi fra un colpo e l'altro non contano."""
-    v = 20 * np.log10(np.maximum.reduceat(np.abs(x).max(axis=1), np.arange(0, len(x), 2400)) + 1e-8)
+    v = _picchi(x)
     return v, v >= np.percentile(v[v > v.max() - 40], 95)
 
 
@@ -891,7 +922,9 @@ def _livello_colpi(x: np.ndarray) -> float:
 def _cerca_soglia(x: np.ndarray, k: dict, voluta: float, fondo: float = 10.0) -> tuple[float, float, float]:
     """(soglia, dB tolti in media al 5% dei colpi più forti, dB di volume persi in tutto), provando il compressore vero.
     La soglia non scende sotto il livello tipico, né oltre `fondo` dB sotto i colpi forti: più giù schiaccerebbe tutto."""
-    v, forti = _blocchi_forti(x)
+    # i colpi forti si scelgono su quello che il rivelatore sente: una cassa che non lo fa scattare non conta
+    hz = k.get("ascolta_da_hz", 0)
+    v, forti = _blocchi_forti(effetti.filtro(x, {"attivo": hz > 0, "freq": hz, "pendenza": 12}, "passa_alto"))
     passi = np.arange(0, len(x), 2400)
     entra = np.add.reduceat((x.astype(np.float64) ** 2).sum(axis=1), passi) + 1e-12
 
@@ -1075,6 +1108,7 @@ def automix(tracce: list[dict], stili: list[str], riferimento: Path | None = Non
         v.bus()
         v.cavalca()
         v.applica_gusto()
+        v.sibilanti()           # dopo il gusto: la soglia dipende dall'eq che resta
         v.sala_in_fase()
         v.chiudi_volumi()
         v.master()

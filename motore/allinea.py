@@ -332,7 +332,7 @@ def _retta(t: np.ndarray, d: np.ndarray, peso: np.ndarray, deriva0: float) -> tu
 
 
 def _nullo(perche: str) -> dict:
-    return {"scarto_s": 0.0, "deriva_ppm": 0.0, "fiducia": 0.0, "polarita": 1, "residuo_ms": None, "accordo_grosso": 0.0,
+    return {"scarto_s": 0.0, "deriva_ppm": 0.0, "fiducia": 0.0, "polarita": 1, "quota_segno": 0.0, "residuo_ms": None, "accordo_grosso": 0.0,
             "punti": [], "tratti": [], "perche": perche}
 
 
@@ -421,6 +421,7 @@ def _cerca(ri: _Fonte, al: _Fonte, da: float, a: float, al_da: float, al_a: floa
     pol = [p["polarita"] for p, k in zip(punti, netti) if k]
     return {"scarto_s": float(q), "deriva_ppm": float(m * 1e6), "fiducia": round(float(min(1.0, fiducia)), 3),
             "polarita": -1 if pol and sum(pol) < 0 else 1,
+            "quota_segno": round((1 + abs(sum(pol)) / len(pol)) / 2, 3) if pol else 0.0,      # punti netti d'accordo sul segno
             "residuo_ms": None if residuo is None else round(residuo * 1000, 3),
             "accordo_grosso": round(accordo, 3),
             "punti": [{"t": round(p["t"], 2), "scarto_s": round(p["scarto"], 6), "nitidezza": round(p["nitido"], 1), "torna": bool(k)}
@@ -476,7 +477,7 @@ def _cerca_con_salti(ri: _Fonte, al: _Fonte, da: float, a: float, al_da: float, 
         if k + 1 < len(tratti):
             voce["a"], voce["poi"] = _confine(ri, al, q, rette[tratti[k + 1]["i"]], t["a"], tratti[k + 1]["da"], avanza)
         fuori.append(voce)
-    r["tratti"] = fuori
+    r["tratti"] = fuori = _riempi(ri, al, fuori, avanza)
     vivi = [p for p in r["punti"] if p["nitidezza"] > 0]
     spiegati = 0
     for p in vivi:
@@ -487,6 +488,26 @@ def _cerca_con_salti(ri: _Fonte, al: _Fonte, da: float, a: float, al_da: float, 
     r["perche"] += f"; le registrazioni si interrompono in {len(fuori) - 1} " + ("punto" if len(fuori) == 2 else "punti")
     avanza(1.0)
     return r
+
+
+def _riempi(ri: _Fonte, al: _Fonte, tratti: list[dict], avanza: Avanza) -> list[dict]:
+    """Fra due pause vicine può restare un pezzo che la prima ricerca, a maglie larghe nei brani lunghi, non ha visto:
+    si cerca lì dentro, prima di lasciarlo muto."""
+    fuori = tratti[:1]
+    for dopo in tratti[1:]:
+        prima = fuori[-1]
+        x, y = prima["a"], dopo["da"]
+        if y - x >= 12:
+            u, v = (t * (1 + q["deriva_ppm"] * 1e-6) + q["scarto_s"] for t, q in ((x, prima), (y, dopo)))
+            s = _cerca(ri, al, x, y, max(0.0, u - 5), v + 5, None, lambda *_: avanza(0.98)) if v - u >= 3 else _nullo("")
+            buoni = [p["t"] for p in s["punti"] if p["torna"]]
+            if s["fiducia"] >= SOGLIA_FIDUCIA and len(buoni) >= 3:
+                q = {"scarto_s": s["scarto_s"], "deriva_ppm": s["deriva_ppm"]}
+                prima["a"], q["da"] = _confine(ri, al, prima, q, x, buoni[0], avanza)
+                q["a"], dopo["da"] = _confine(ri, al, q, dopo, buoni[-1], y, avanza)
+                fuori.append(q)
+        fuori.append(dopo)
+    return fuori
 
 
 def _confine(ri: _Fonte, al: _Fonte, prima: dict, dopo: dict, t0: float, t1: float, avanza: Avanza) -> tuple[float, float]:
@@ -517,7 +538,7 @@ def _confine(ri: _Fonte, al: _Fonte, prima: dict, dopo: dict, t0: float, t1: flo
 
 # ------------------------------------------------------------------------------ da fuori
 def trova_scarto(riferimento: np.ndarray, altro: np.ndarray, massimo_s: float = 120.0) -> dict:
-    """{"scarto_s","deriva_ppm","fiducia"} più "polarita", "residuo_ms", "punti", "perche".
+    """{"scarto_s","deriva_ppm","fiducia"} più "polarita", "quota_segno", "residuo_ms", "punti", "perche".
 
     `fiducia` sotto SOGLIA_FIDUCIA: i numeri sono il tentativo migliore, non un risultato da usare.
     """
@@ -597,13 +618,14 @@ def applica(audio: np.ndarray, scarto_s: float, deriva_ppm: float, campioni: int
     return _interpola(x, scarto_s * FS, 1 + deriva_ppm * 1e-6, int(campioni), _TAVOLA)
 
 
+_PEZZO = 300 * FS
 _SFUMA = 480                    # 10 ms fra un tratto e l'altro
 
 
 def riporta(altro: Path, tratti: list[dict], da: float, campioni: int) -> np.ndarray:
     """Il pezzo di `altro` (file) che suona insieme al riferimento da `da` secondi in poi, `campioni` lungo.
     Un tratto per volta, coi suoi scarto e deriva; dove l'altro file non ha niente resta silenzio."""
-    fuori = np.zeros((campioni, info_wav(altro).canali), np.float32)
+    fuori = io_audio.vuoto((campioni, info_wav(altro).canali))
     for k, t in enumerate(tratti):
         # primo e ultimo tratto arrivano fino ai bordi; gli interni sconfinano di mezza sfumatura
         i0 = 0 if k == 0 else round((t["da"] - da) * FS) - _SFUMA // 2
@@ -613,16 +635,20 @@ def riporta(altro: Path, tratti: list[dict], da: float, campioni: int) -> np.nda
             continue
         passo = 1 + t["deriva_ppm"] * 1e-6
         inizio = (da + i0 / FS) * passo + t["scarto_s"]
-        letto = max(0.0, round((inizio - 0.01) * FS) / FS)
-        x = io_audio.leggi(altro, letto, max(letto, inizio + (i1 - i0) / FS * passo + 0.01))
-        if not len(x):
-            continue
-        y = applica(x, inizio - letto, t["deriva_ppm"], i1 - i0)
-        n = min(_SFUMA, len(y))
+        n = min(_SFUMA, i1 - i0)
         rampa = np.linspace(0, 1, n, dtype=np.float32)[:, None]
-        if k > 0 and i0 > 0:
-            y[:n] *= rampa
-        if k < len(tratti) - 1 and i1 < campioni:
-            y[-n:] *= rampa[::-1]
-        fuori[i0:i1] += y
+        for j0 in range(i0, i1, _PEZZO):            # cinque minuti per volta: la durata non pesa sulla memoria
+            j1 = min(i1, j0 + _PEZZO)
+            qui = inizio + (j0 - i0) / FS * passo
+            letto = max(0.0, round((qui - 0.01) * FS) / FS)
+            x = io_audio.leggi(altro, letto, max(letto, qui + (j1 - j0) / FS * passo + 0.01))
+            if not len(x):
+                continue
+            y = applica(x, qui - letto, t["deriva_ppm"], j1 - j0)
+            if k > 0 and i0 > 0 and j0 < i0 + n:
+                y[:i0 + n - j0] *= rampa[j0 - i0:j1 - i0]
+            if k < len(tratti) - 1 and i1 < campioni and j1 > i1 - n:
+                da_qui = max(j0, i1 - n)
+                y[da_qui - j0:] *= rampa[::-1][da_qui - (i1 - n):j1 - (i1 - n)]
+            fuori[j0:j1] += y
     return fuori

@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import struct
 import sys
 import threading
@@ -29,6 +30,8 @@ VERSIONE = 1
 QUI = Path(__file__).resolve().parent
 REGISTRAZIONI = Path(os.environ.get("PONTE_REGISTRAZIONI", QUI / "registrazioni"))
 PEZZO = 8 * 1024 * 1024
+SICURO_S, SPAZIO_S = 5, 10          # ogni quanto audio si riscrive la testata del WAV; ogni quanto si guarda il disco
+RISERVA = 200 * 1024 * 1024         # sotto, la registrazione si ferma e si salva
 FREQUENZE = (44100, 48000, 88200, 96000, 192000)
 MODI = {"ASIO": 0, "Windows WASAPI": 1, "Windows WDM-KS": 2}      # MME e DirectSound ricampionano di nascosto: restano fuori
 if sys.platform != "win32":
@@ -124,6 +127,8 @@ def schede() -> list[dict]:
         modo = modi[d["hostapi"]]
         if modo not in MODI or modo == "Windows WDM-KS" or not (d["max_input_channels"] or d["max_output_channels"]):
             continue
+        if modo == "ALSA" and "(hw:" not in d["name"]:
+            continue            # default, pulse, pipewire e jack non sono schede: ricampionano di nascosto e dichiarano ingressi che non ci sono
         freq = [int(d["default_samplerate"])] if modo == "ASIO" else _freq_buone(i, d, modo)     # sondare un ASIO lo apre: non si fa
         fuori.append({"id": i, "nome": str(d["name"])[:120], "modo": "WASAPI" if modo == "Windows WASAPI" else modo, "ingressi": min(64, d["max_input_channels"]),
                       "uscite": min(64, d["max_output_channels"]), "freq": sorted({*freq, *(FREQUENZE if modo == "ASIO" else ())}), "freq_propria": int(d["default_samplerate"])})
@@ -131,6 +136,38 @@ def schede() -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------- WAV
+def libero() -> int | None:
+    """Byte che si possono ancora registrare, tolta la riserva. None = non si sa."""
+    try:
+        return max(0, shutil.disk_usage(REGISTRAZIONI).free - RISERVA)
+    except OSError:
+        return None
+
+
+def testata24(canali: int, freq: int, byte: int) -> bytes:
+    """Sempre 80 byte."""
+    blocco, grande, g = canali * 3, byte + 72 >= 2 ** 32, (1 << 32) - 1
+    return ((b"RF64" if grande else b"RIFF") + struct.pack("<I", g if grande else byte + 72) + b"WAVE"
+            + (b"ds64" + struct.pack("<IQQQI", 28, byte + 72, byte, byte // blocco, 0) if grande else b"JUNK" + struct.pack("<I", 28) + bytes(28))
+            + b"fmt " + struct.pack("<IHHIIHH", 16, 1, canali, freq, freq * blocco, blocco, 24) + b"data" + struct.pack("<I", g if grande else byte))
+
+
+def ripara(f: Path) -> bool:
+    """Dopo una caduta la testata dichiara meno audio di quello che c'è, e chi legge il file taglia la coda."""
+    with open(f, "r+b") as x:
+        t = x.read(80)
+        if len(t) < 80 or t[48:52] != b"fmt " or t[72:76] != b"data":
+            return False
+        canali, freq = struct.unpack("<HI", t[58:64])
+        detti = struct.unpack("<Q", t[28:36])[0] if t[:4] == b"RF64" else struct.unpack("<I", t[76:])[0]
+        veri = (f.stat().st_size - 80) // (canali * 3) * canali * 3 if canali else 0
+        if veri <= detti:
+            return False
+        x.seek(0)
+        x.write(testata24(canali, freq, veri))
+    return True
+
+
 class Wav24:
     """WAV a 24 bit che diventa RF64 da solo se supera i 4 GB. L'intestazione è giusta anche se salta la corrente."""
 
@@ -139,20 +176,14 @@ class Wav24:
         self.testata()
 
     def testata(self):
-        blocco = self.canali * 3
-        grande = self.byte + 72 >= 2 ** 32
-        g = (1 << 32) - 1
         self.f.seek(0)
-        self.f.write((b"RF64" if grande else b"RIFF") + struct.pack("<I", g if grande else self.byte + 72) + b"WAVE")
-        self.f.write(b"ds64" + struct.pack("<IQQQI", 28, self.byte + 72, self.byte, self.byte // blocco, 0) if grande else b"JUNK" + struct.pack("<I", 28) + bytes(28))
-        self.f.write(b"fmt " + struct.pack("<IHHIIHH", 16, 1, self.canali, self.freq, self.freq * blocco, blocco, 24))
-        self.f.write(b"data" + struct.pack("<I", g if grande else self.byte))
+        self.f.write(testata24(self.canali, self.freq, self.byte))
         self.f.seek(0, 2)
 
     def scrivi(self, dati):
         self.f.write(dati)
         self.byte += len(dati)
-        if self.byte - self.segnati > 32 * 1024 * 1024:
+        if self.byte - self.segnati >= SICURO_S * self.freq * self.canali * 3:
             self.metti_al_sicuro()
 
     def metti_al_sicuro(self):
@@ -162,10 +193,12 @@ class Wav24:
         self.segnati = self.byte
 
     def chiudi(self):
-        if self.byte % 2:
-            self.f.write(b"\0")
-        self.metti_al_sicuro()
-        self.f.close()
+        try:
+            if self.byte % 2:
+                self.f.write(b"\0")
+            self.metti_al_sicuro()
+        finally:
+            self.f.close()
 
 
 class Base:
@@ -241,7 +274,8 @@ class Presa:
         self.freq, self.base, self.c, self.dove = base.freq if base else c["freq"], base, c, dove
         self.livelli, self.persi, self.campioni, self.guasto, self.inizio = [0.0] * len(self.quali), 0, 0, None, time.time()
         self.fila, self.fine_base = queue.Queue(maxsize=4000), False
-        self.pronta = queue.Queue(maxsize=64)
+        self.pronta, self.resto, self.debito, self.buchi_mix = queue.Queue(maxsize=64), b"", 0, 0
+        self.buchi, self.mancano, self.guardato = [], 0, time.monotonic()       # secondi dei buchi; campioni buttati ancora da rimettere come zeri
         self.arrivati, self.contati, self.orologio, self.sbagliata = 0, 0, deque(maxlen=8), False
         asio, wasapi = s["modo"] == "ASIO", s["modo"] == "WASAPI"
         self.sporchi = self.freq // 50 if wasapi else 0         # i primi 10 ms possono essere rumore a tutto volume: silenzio, senza spostare il resto
@@ -288,26 +322,42 @@ class Presa:
         ora = time.perf_counter()               # qui e non mentre si scrive: un disco lento non deve sembrare una scheda veloce
         if not self.orologio or ora - self.orologio[-1][0] >= 1:
             self.orologio.append((ora, self.contati))
+        qui = max(0, self.contati - self.ritardo) / self.freq
         self.contati += a[-3]
         self.blocco = a[-3]
         if len(a) == 5:
             self._suona(a[1])
         if stato.input_overflow:
-            self.persi += 1
+            self._buco(qui)                     # quanto manca lo sa solo il driver: si segna dove, non si allunga
         try:
-            self.fila.put_nowait(bytes(dentro))
+            self.fila.put_nowait((self.mancano, bytes(dentro)))
+            self.mancano = 0
         except queue.Full:
-            self.persi += 1
+            if not self.mancano:
+                self._buco(qui)
+            self.mancano += a[-3]
+
+    def _buco(self, secondo):
+        self.persi += 1
+        if len(self.buchi) < 50:
+            self.buchi.append(round(secondo, 2))
 
     def _suona(self, esce):
         n, i = len(esce), 0
         while i < n:
-            if not getattr(self, "resto", b""):
+            if not self.resto:
                 try:
                     self.resto = self.pronta.get_nowait()
                 except queue.Empty:
                     esce[i:n] = bytes(n - i)
+                    if not self.fine_base:
+                        self.buchi_mix += not self.debito
+                        self.debito += n - i
                     return
+            if self.debito:                     # il mix taciuto si salta: quello dopo resta in pari con la presa
+                m = min(self.debito, len(self.resto))
+                self.resto, self.debito = self.resto[m:], self.debito - m
+                continue
             m = min(n - i, len(self.resto))
             esce[i:i + m] = self.resto[:m]
             self.resto = self.resto[m:]
@@ -329,34 +379,44 @@ class Presa:
                 time.sleep(0.02)
 
     def _scrivi(self):
-        while True:
-            d = self.fila.get()
-            if d is None:
+        while (voce := self.fila.get()) is not None:
+            manca, d = voce
+            while manca and not self.guasto:
+                n = min(manca, 4800)
+                self._tratta(bytes(n * self.aperti * 3))
+                manca -= n
+            self._tratta(d)
+
+    def _tratta(self, d: bytes):
+        if self.guasto:
+            return
+        try:
+            if self.sporchi and self.arrivati < self.sporchi:
+                n = min(len(d), (self.sporchi - self.arrivati) * self.aperti * 3)
+                d = bytes(n) + d[n:]
+            self.arrivati += len(d) // (self.aperti * 3)
+            if self.troppo_veloce():
+                self.sbagliata = True
+                self.guasto = "la scheda manda l'audio a velocità sbagliata, la registrazione non è buona: prova un altro ingresso o il driver ASIO del produttore"
                 return
-            if self.guasto:
-                continue
-            try:
-                if self.sporchi and self.arrivati < self.sporchi:
-                    n = min(len(d), (self.sporchi - self.arrivati) * self.aperti * 3)
-                    d = bytes(n) + d[n:]
-                self.arrivati += len(d) // (self.aperti * 3)
-                if self.troppo_veloce():
-                    self.sbagliata = True
-                    self.guasto = "la scheda manda l'audio a velocità sbagliata, la registrazione non è buona: prova un altro ingresso o il driver ASIO del produttore"
-                    continue
-                d = solo(d, self.aperti, self.tieni)
-                for i, p in enumerate(picchi(d, len(self.quali))):
-                    self.livelli[i] = max(self.livelli[i], p)
-                passo = len(self.quali) * 3
-                if self.salta:
-                    n = min(self.salta, len(d) // passo)
-                    self.salta -= n
-                    d = d[n * passo:]
-                if self.wav:
-                    self.wav.scrivi(d)
-                self.campioni += len(d) // passo
-            except OSError as e:
-                self.guasto = f"il disco non scrive: {e.strerror}"
+            d = solo(d, self.aperti, self.tieni)
+            for i, p in enumerate(picchi(d, len(self.quali))):
+                self.livelli[i] = max(self.livelli[i], p)
+            passo = len(self.quali) * 3
+            if self.salta:
+                n = min(self.salta, len(d) // passo)
+                self.salta -= n
+                d = d[n * passo:]
+            if self.wav:
+                self.wav.scrivi(d)
+            self.campioni += len(d) // passo
+            if self.wav and time.monotonic() - self.guardato >= SPAZIO_S:
+                self.guardato = time.monotonic()
+                if libero() == 0:
+                    self.guasto = "disco quasi pieno: registrazione fermata e salvata. Libera spazio prima della prossima"
+                    self.wav.metti_al_sicuro()          # qui, non solo alla chiusura: lo studio potrebbe non rispondere
+        except OSError as e:
+            self.guasto = f"il disco non scrive: {e.strerror}"
 
     def troppo_veloce(self) -> bool:
         """Più audio del tempo passato: il driver ripete pezzi. Un intoppo del computer può solo dare il contrario."""
@@ -376,13 +436,17 @@ class Presa:
             self.flusso.close()
         except sd.PortAudioError as e:
             self.guasto = self.guasto or spiega(e, self.freq)
+        self.fila.put((self.mancano, b""))
         self.fila.put(None)
         for f in self.fili:
             f.join()
         if self.base:
             self.base.chiudi()
         if self.wav:
-            self.wav.chiudi()
+            try:
+                self.wav.chiudi()
+            except OSError as e:            # quello scritto resta; la testata la rifà `ripara` prima dell'invio
+                self.guasto = self.guasto or f"il disco non scrive: {e.strerror}"
 
 
 def spiega(e: Exception, freq: int) -> str:
@@ -402,15 +466,16 @@ class Ponte:
         self.studio, self.schede, self.presa, self.nota, self.errore = studio, schede(), None, "", None
         self.invio: dict | None = None
         self.fatto = 0          # ultimo comando eseguito
+        self.ultima: dict | None = None         # ultima presa, solo se ha buchi
         REGISTRAZIONI.mkdir(parents=True, exist_ok=True)
 
     def stato(self) -> dict:
         p = self.presa
-        s = {"versione": VERSIONE, "schede": self.schede, "fatto": self.fatto, "errore": self.errore, "invio": self.invio, "presa": None,
+        s = {"versione": VERSIONE, "schede": self.schede, "fatto": self.fatto, "errore": self.errore, "invio": self.invio, "presa": None, "libero": libero(), "ultima": self.ultima,
              "ferme": sorted(x.name for x in REGISTRAZIONI.glob("*.json"))[:50]}
         if p:
             s["presa"] = {"registra": p.wav is not None, "secondi": round(p.campioni / p.freq, 2), "freq": p.freq, "canali": [x + 1 for x in p.quali], "livelli": p.prendi_livelli(),
-                          "persi": p.persi, "ritardo_ms": round(p.ritardo / p.freq * 1000, 1), "base_finita": p.fine_base, "guasto": p.guasto}
+                          "persi": p.persi, "buchi_mix": p.buchi_mix, "ritardo_ms": round(p.ritardo / p.freq * 1000, 1), "base_finita": p.fine_base, "guasto": p.guasto}
         return s
 
     def giro(self) -> float:
@@ -431,9 +496,7 @@ class Ponte:
         if self.presa and self.presa.guasto:
             self.errore = self.presa.guasto
             if self.presa.sbagliata and self.presa.dove:        # arriva nel progetto, ma si riconosce
-                j = self.presa.dove.with_suffix(".json")
-                d = json.loads(j.read_text("utf-8"))
-                j.write_text(json.dumps({**d, "nome": d["nome"] + " (velocità sbagliata)"}), "utf-8")
+                self._segna(self.presa.dove, nome=self.presa.c["nome"] + " (velocità sbagliata)")
             self.ferma()
         return 0.1 if self.presa else 0.5
 
@@ -450,6 +513,9 @@ class Ponte:
             base = dove = None
             nome = time.strftime("%Y%m%d_%H%M%S")
             if a == "registra":
+                if libero() == 0:
+                    raise Guasto("disco quasi pieno: libera spazio prima di registrare")
+                self.ultima = None
                 dove = REGISTRAZIONI / f"{nome}.wav"
                 if c.get("resa_id"):
                     f = REGISTRAZIONI / "ascolto.tmp"
@@ -473,12 +539,32 @@ class Ponte:
         # accanto al WAV: a chi va mandato, anche se il ponte si spegne prima
         dove.with_suffix(".json").write_text(json.dumps({"progetto_id": int(c["progetto_id"]), "nome": c["nome"]}), "utf-8")
 
-    def ferma(self):
-        p, self.presa = self.presa, None
-        if p:
+    @staticmethod
+    def _segna(dove: Path, **altro):
+        j = dove.with_suffix(".json")
+        t = j.with_suffix(".tmp")               # a metà non deve restare mai: senza, la presa non sa a chi andare
+        t.write_text(json.dumps({**json.loads(j.read_text("utf-8")), **altro}), "utf-8")
+        os.replace(t, j)
+
+    def ferma(self, manda=True):
+        p = self.presa
+        if not p:
+            return
+        try:
             p.ferma()
-            if p.wav:
-                self.manda_ferme()
+        finally:
+            self.presa = None                   # solo adesso: finché è aperta, `_manda` non la deve toccare
+        if not p.wav:
+            return
+        self.errore = self.errore or p.guasto
+        if p.persi or p.buchi_mix:
+            self.ultima = {"nome": p.c["nome"], "persi": p.persi, "buchi": p.buchi, "buchi_mix": p.buchi_mix}
+            try:
+                self._segna(p.dove, persi=p.persi, buchi=p.buchi, buchi_mix=p.buchi_mix)
+            except (OSError, ValueError) as e:
+                print(f"buchi non segnati: {type(e).__name__}", file=sys.stderr)
+        if manda:
+            self.manda_ferme()
 
     def manda_ferme(self):
         if not (self.invio and self.invio["frazione"] < 1):
@@ -497,11 +583,16 @@ class Ponte:
                     f.unlink(missing_ok=True)
                     continue
                 self.invio = {"nome": d["nome"], "frazione": 0.0}
-                self.studio.manda(f, d["progetto_id"], d["nome"] + ".wav", lambda x: self.invio.update(frazione=min(x, 0.999)))
+                ripara(f)
+                try:
+                    self.studio.manda(f, d["progetto_id"], d["nome"] + ".wav", lambda x: self.invio.update(frazione=min(x, 0.999)))
+                except Guasto as e:     # questa no (per esempio oltre 4 GB): le altre partono lo stesso
+                    self.errore = (self.errore + ". " if self.errore else "") + f"«{d['nome']}» non inviata, resta sul computer: {e}"
+                    continue
                 j.unlink()          # solo adesso: il pannello ha detto di avere tutto il file
                 f.unlink()
         except (Guasto, OSError, ValueError, http.client.HTTPException) as e:
-            self.errore = f"invio non riuscito, la registrazione resta sul computer: {e}"
+            self.errore = (self.errore + ". " if self.errore else "") + f"invio non riuscito, la registrazione resta sul computer: {e}"
         self.invio = {"nome": self.invio["nome"], "frazione": 1.0}
 
 
@@ -546,8 +637,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        if p.presa:
-            p.presa.ferma()             # il file resta in registrazioni/ e parte con «Rimanda»
+        p.ferma(manda=False)            # il file resta in registrazioni/ e parte con «Rimanda»
         blocco.close()
 
 

@@ -38,12 +38,18 @@ export class Compressore {
   constructor(p) { this.regola(p); this.trucco = p.trucco_db; this.mix = p.mix; }
   regola(p) {
     this.p = p; this.s = 1 - 1 / p.rapporto; this.ca = coef(p.attacco_ms); this.cr = coef(p.rilascio_ms);
+    // passa alto a 12 dB/ottava solo per il rivelatore: 0 o campo mancante = ascolta tutto
+    const hz = p.ascolta_da_hz ?? 0;
+    if (!(hz > 0)) this.f = null; else if (this.f) this.f.regola("passa_alto", hz); else this.f = new Biquad("passa_alto", hz);
   }
   passa(canali, n) {
-    const { soglia_db: T, ginocchio_db: k } = this.p, { s, ca, cr } = this, tr = this.p.trucco_db, mx = this.p.mix;
+    const { soglia_db: T, ginocchio_db: k } = this.p, { s, ca, cr } = this, tr = this.p.trucco_db, mx = this.p.mix, f = this.f;
     let { R, trucco, mix } = this, massimo = 0, livello = 0;
     for (let i = 0; i < n; i++) {
-      const a = picco(canali, i), o = dB(a) - T;
+      let a = 0;
+      if (f) for (let c = 0; c < canali.length; c++) { const m = Math.abs(f.uno(canali[c][i], c)); if (m > a) a = m; }
+      else a = picco(canali, i);
+      const o = dB(a) - T;
       const r = 2 * o <= -k ? 0 : 2 * o < k ? s * (o + k / 2) ** 2 / (2 * k) : s * o;
       R = r + (R - r) * (r > R ? ca : cr);
       if (R > massimo) massimo = R;
@@ -54,6 +60,7 @@ export class Compressore {
       const g = mix * lin(trucco - R) + 1 - mix;
       for (const c of canali) c[i] *= g;
     }
+    f?.asciuga();
     this.R = R < 1e-20 ? 0 : R; this.trucco = trucco; this.mix = mix; this.riduzione = massimo; this.livello = dB(livello);
   }
 }

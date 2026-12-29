@@ -317,7 +317,7 @@ def ritaglia(ritagli: list[dict], sorgenti: dict[int, dict], cartella: Path, all
         if fine - r["da"] < 1:
             raise ErroreLavoro(f"in «{s['nome']}» il tratto scelto è vuoto o dura meno di un secondo")
         if fine - r["da"] > DURATA_MAX_BRANO_S + 0.01 and (not allinea or not voci):
-            raise ErroreLavoro(f"in «{s['nome']}» il tratto scelto supera i 20 minuti: taglia un pezzo più corto")
+            raise ErroreLavoro(f"in «{s['nome']}» il tratto scelto supera le 24 ore: taglia un pezzo più corto")
         voci.append({**r, "fine": fine, "percorso": s["percorso"], "sorgente": s["nome"]})
     prima = voci[0]
     durata = prima["fine"] - prima["da"] if allinea else max(v["fine"] - v["da"] for v in voci)
@@ -339,15 +339,18 @@ def ritaglia(ritagli: list[dict], sorgenti: dict[int, dict], cartella: Path, all
             e = esiti[v["sorgente_id"]]
             si = e["fiducia"] >= _allinea.SOGLIA_FIDUCIA
             tratti = e["tratti"] if si else None
+            # solo un avviso: il segno può venire anche dalla sala. Soglia prudente, non tarata su registrazioni vere
+            rovescia = si and e["polarita"] < 0 and e["quota_segno"] >= 0.8 and sum(p["torna"] for p in e["punti"]) >= 3
             allineamento.append({"sorgente_id": v["sorgente_id"], "scarto_s": round(e["scarto_s"], 6), "deriva_ppm": round(e["deriva_ppm"], 2),
-                                 "fiducia": e["fiducia"], "applicato": si, "testo": _racconta(v, e, si)})
+                                 "fiducia": e["fiducia"], "applicato": si, "polarita": -1 if rovescia else 1,
+                                 "testo": _racconta(v, e, si, rovescia)})
         avanti = fetta(avanza, float(quote[2 * i + 1]), float(quote[2 * i + 2]))
         avanti(0.0, f"taglio «{v['sorgente']}»")
         if tratti:
             y = _allinea.riporta(v["percorso"], tratti, prima["da"], campioni)
         else:
             x = io_audio.leggi(v["percorso"], v["da"], min(v["fine"], v["da"] + durata))
-            y = np.zeros((campioni, x.shape[1]), np.float32)
+            y = io_audio.vuoto((campioni, x.shape[1]))
             y[:min(len(x), campioni)] = x[:campioni]
             del x
         n = min(240, campioni // 2)                     # 5 ms in entrata e in uscita: niente schiocchi sul taglio
@@ -368,7 +371,7 @@ def ritaglia(ritagli: list[dict], sorgenti: dict[int, dict], cartella: Path, all
     return nuove, campioni / FS, esito
 
 
-def _racconta(v: dict, e: dict, si: bool) -> str:
+def _racconta(v: dict, e: dict, si: bool, rovescia: bool) -> str:
     nome, quanto = v["sorgente"], f"fiducia {_it(e['fiducia'] * 100)}%, {e['perche']}"
     if not si:
         return (f"«{nome}»: non sono sicuro che sia la stessa esecuzione ({quanto}). Ho lasciato i tempi che hai scritto tu: "
@@ -382,4 +385,8 @@ def _racconta(v: dict, e: dict, si: bool) -> str:
         salto = b["scarto_s"] + b["da"] * b["deriva_ppm"] * 1e-6 - a["scarto_s"] - a["a"] * a["deriva_ppm"] * 1e-6
         chi = "nel riferimento" if salto > 0 else f"in «{nome}»"
         testo += f" A {_ora(a['a'])} {chi} mancano {_it(abs(salto), 2)} s: i due pezzi sono stati rimessi in pari separatamente."
+        if b["da"] - a["a"] > 2:
+            testo += f" Fino a {_ora(b['da'])} non ho trovato il suono corrispondente: lì la traccia è muta."
+    if rovescia:
+        testo += " L'onda sembra rovesciata rispetto al riferimento: prova «Inverti fase» su questa traccia e tienilo se i bassi crescono."
     return testo

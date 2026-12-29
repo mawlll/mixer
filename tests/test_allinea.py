@@ -138,6 +138,19 @@ def test_registratore_in_pausa(tmp_path, chi):
         assert z["fiducia"] >= 0.8 and abs(z["scarto_s"]) < 0.0003 and abs(z["deriva_ppm"]) < 6
 
 
+def test_pezzo_corto_fra_due_pause(tmp_path, monkeypatch):
+    """Il registratore si è fermato due volte a poca distanza: anche il pezzo in mezzo va ritrovato, non lasciato muto."""
+    mixer, reg = due_registrazioni(600, 20.0, 40.0, 20, 5)
+    a, b, n = (290 + 20) * FS, (330 + 20) * FS, 8 * FS              # manca 290-298 e 330-338: in mezzo 32 secondi buoni
+    io_audio.scrivi(tmp_path / "m.wav", mixer)
+    io_audio.scrivi(tmp_path / "r.wav", np.concatenate([reg[:a], reg[a + n:b], reg[b + n:]]))
+    dentro = lambda r: [t for t in r["tratti"] if t["da"] < 314 < t["a"]]     # noqa: E731
+    r = allinea.trova_scarto_file(tmp_path / "m.wav", tmp_path / "r.wav")
+    assert r["fiducia"] >= allinea.SOGLIA_FIDUCIA and len(r["tratti"]) == 3 and len(dentro(r)) == 1
+    t = dentro(r)[0]
+    assert abs(t["da"] - 298) < 1 and abs(t["a"] - 330) < 1 and abs(t["scarto_s"] + 314 * t["deriva_ppm"] * 1e-6 - 12.0 - 314 * 40e-6) < 0.002
+
+
 def test_non_finge():
     """Cose diverse, la stessa canzone rifatta, rumore, silenzio: la fiducia resta sotto la soglia."""
     a = suonata(90, 1)
@@ -155,7 +168,7 @@ def test_stesso_file_e_polarita():
     x = (p["voce"] + p["basso"] + p["batteria"])[:, None]
     y = np.concatenate([np.zeros((12345, 1), np.float32), -0.3 * x])
     r = allinea.trova_scarto(x, y)
-    assert r["fiducia"] > 0.9 and r["polarita"] == -1 and r["deriva_ppm"] == 0
+    assert r["fiducia"] > 0.9 and r["polarita"] == -1 and r["quota_segno"] == 1 and r["deriva_ppm"] == 0
     assert abs(r["scarto_s"] * FS - 12345) < 0.05
     # oltre il massimo chiesto non si trova niente di buono
     assert allinea.trova_scarto(x, y, massimo_s=0.1)["fiducia"] < allinea.SOGLIA_FIDUCIA

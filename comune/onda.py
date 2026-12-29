@@ -74,9 +74,14 @@ def info_wav(percorso: Path) -> InfoWav:
     raise guasto
 
 
-def testata_wav(canali: int, freq: int, bit: int, decimale: bool, byte_dati: int) -> bytes:
+def testata_wav(canali: int, freq: int, bit: int, decimale: bool, byte_dati: int, lungo: bool = False) -> bytes:
+    """`lungo` = RF64, per i file oltre i 4 GB."""
     blocco = canali * bit // 8
     fmt = struct.pack("<HHIIHH", 3 if decimale else 1, canali, freq, freq * blocco, blocco, bit)
+    if lungo:
+        n = 0xFFFFFFFF
+        return (b"RF64" + struct.pack("<I", n) + b"WAVEds64" + struct.pack("<IQQQI", 28, 72 + byte_dati, byte_dati, byte_dati // blocco, 0)
+                + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", n))
     return b"RIFF" + struct.pack("<I", 36 + byte_dati) + b"WAVEfmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", byte_dati)
 
 

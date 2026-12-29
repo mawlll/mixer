@@ -352,3 +352,97 @@ def test_calda_resta_piu_scura_col_riferimento(suoni, tmp_path):
         c = automatico.CENTRI
         alti[v["stile"]] = s[c >= 8000][:4].mean() - s[(c >= 500) & (c <= 2000)].mean()
     assert alti["calda"] < alti["naturale"] - 0.7, alti
+
+
+def test_fader_di_un_brano_di_ore(monkeypatch):
+    """Troppi punti: l'automazione diventa meno fine, ma arriva fino in fondo (non si tronca la coda)."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(automatico.schema, "AUTOMAZIONE_MAX_PUNTI", 60)
+    lufs = -20 + np.random.default_rng(1).uniform(-8, 8, 400)
+    c = SimpleNamespace(id=1, ruolo="voce", separata=False, lufs=-20.0, energia=np.repeat(10 ** ((lufs + 0.691) / 10), 30))
+    traccia, detti = {}, []
+    finto = SimpleNamespace(car={"automazione": 0.5}, canali=[c], t=lambda _: traccia, motivi=lambda *a: detti.append(a))
+    automatico._Versione.cavalca(finto)
+    p = traccia["automazione"]
+    assert 10 < len(p) <= 60 and p[-1]["t"] > 1150 and detti[0][3] == len(p)
+
+
+@pytest.fixture(scope="module")
+def mono_e_doppia(suoni, tmp_path_factory):
+    """Le stesse tracce in mono e in stereo già a 0,7071 per lato: al mixer sono lo stesso suono."""
+    fatte = []
+    for nome, giro in (("mono", lambda x: x), ("doppia", lambda x: np.stack([x, x], 1) * np.float32(0.5 ** 0.5))):
+        t = tracce_da(tmp_path_factory.mktemp(nome), [(k, a * giro(suoni[k])) for k, a in (("cassa", 0.6), ("rullante", 0.3), ("basso", 0.3), ("voce", 0.3))])
+        fatte.append((t, automatico.automix(t, list(schema.STILI))))
+        controlla(fatte[-1][1], t)
+    return fatte
+
+
+def test_mono_come_al_mixer(mono_e_doppia):
+    for a, b in zip(mono_e_doppia[0][1], mono_e_doppia[1][1]):
+        m, d = a["parametri"], b["parametri"]
+        for via in ("compressore.soglia_db", "saturazione.drive_db", "lufs"):
+            assert valore(m["master"], via) == pytest.approx(valore(d["master"], via), abs=0.2), (a["stile"], via)
+        assert m["bus"]["batteria"]["compressore"]["soglia_db"] == pytest.approx(d["bus"]["batteria"]["compressore"]["soglia_db"], abs=0.2), a["stile"]
+
+
+def test_deesser_ascolta_dopo_eq_e_compressore(suoni, tmp_path, monkeypatch):
+    """Il gusto alza gli alti di 6 dB: anche la soglia sale, meno quello che il compressore toglie alle esse."""
+    x = suoni["voce"] * 0.2
+    r = np.random.default_rng(3)
+    for i in range(FS // 2, len(x) - 9600, FS):
+        x[i:i + 4800] += (0.25 * np.hanning(4800) * banda(r.standard_normal(4800), 6000, 9000)).astype(np.float32)
+    t = tracce_da(tmp_path, [("voce", x)])
+    g = {"voce": {"alti_db": {"valore": 6.0, "mediana": 6.0, "osservazioni": 6, "unita": "dB"}}}
+    senza, con = (automatico.automix(t, ["naturale"], gusto=k)[0] for k in (None, g))
+    controlla([senza, con], t)
+    s, c = (v["parametri"]["tracce"]["1"] for v in (senza, con))
+    assert s["deesser"]["attivo"] and c["deesser"]["soglia_db"] > s["deesser"]["soglia_db"] + 3
+    for p in (s, c):                                    # soglia = 6 dB sotto le esse che arrivano davvero al de-esser
+        y = effetti.compressore(effetti.eq(effetti.filtro(x[:, None], p["hpf"], "passa_alto"), p["eq"]), p["compressore"])[0]
+        v = automatico._picchi(x[:, None])
+        esse = np.percentile(automatico._picchi(sosfilt(automatico._SIBILO, y, axis=0))[v > v.max() - 40], 97)
+        assert p["deesser"]["soglia_db"] == pytest.approx(esse - 6, abs=1)
+
+
+def test_deesser_brano_con_ritornello_forte(suoni, tmp_path):
+    """La soglia vale per tutto il brano, non solo per il mezzo minuto più forte che si usa come prova."""
+    x = suoni["voce"] * 0.2
+    r = np.random.default_rng(3)
+    for i in range(FS // 2, len(x) - 9600, FS):
+        x[i:i + 4800] += (0.25 * np.hanning(4800) * banda(r.standard_normal(4800), 6000, 9000)).astype(np.float32)
+    x = np.concatenate([x * 0.4, x * 0.4, x, x, x * 0.4, x * 0.4, x * 0.4]).astype(np.float32)
+    t = tracce_da(tmp_path, [("voce", x)])
+    for v in automatico.automix(t, ["naturale", "calda", "moderna"]):
+        p = v["parametri"]["tracce"]["1"]
+        y = effetti.compressore(effetti.eq(effetti.filtro(x[:, None], p["hpf"], "passa_alto"), p["eq"]), p["compressore"])[0]
+        forte = automatico._picchi(x[:, None])
+        esse = np.percentile(automatico._picchi(sosfilt(automatico._SIBILO, y, axis=0))[forte > forte.max() - 40], 97)
+        assert p["deesser"]["soglia_db"] == pytest.approx(esse - 6, abs=1.5), v["stile"]
+
+
+def test_abbina_non_promette_il_volume(suoni, tmp_path):
+    t = tracce_da(tmp_path, [("voce", suoni["voce"] * 0.2)])
+    m = next(m for m in automatico.automix(t, ["naturale"], t[0]["percorso"], 9)[0]["motivi"] if m["cosa"] == "Abbina al riferimento")
+    assert "timbro e livello" not in m["perche"] and "«Volume finale»" in m["perche"]
+
+
+def test_colla_non_ascolta_la_cassa(mono_e_doppia):
+    """Solo il master ha il filtro, e la soglia toglie quello che si voleva scegliendo i colpi che il rivelatore sente."""
+    for v in mono_e_doppia[0][1]:
+        p = v["parametri"]
+        assert p["master"]["compressore"]["attivo"] and p["master"]["compressore"]["ascolta_da_hz"] == 100
+        assert not any(q["compressore"]["ascolta_da_hz"] for q in [*p["tracce"].values(), *p["bus"].values()])
+
+
+def test_soglia_sui_colpi_sentiti():
+    """Cassa forte e chitarra piano: i blocchi della cassa non fanno scattare il rivelatore filtrato, quindi non si contano."""
+    n, i = 10 * FS, np.arange(10 * FS)
+    k = np.arange(9600) / FS
+    x = 0.1 * np.sin(2 * np.pi * 1000 * i / FS) * (0.4 + 0.6 * ((i // 12000) % 4 == 1))
+    for j in range(0, n - 9600, FS // 2):
+        x[j:j + 9600] += 0.8 * np.sin(2 * np.pi * 45 * k) * np.exp(-k * 15)
+    p = {"attivo": True, "soglia_db": 0.0, "rapporto": 2.0, "attacco_ms": 10.0, "rilascio_ms": 80.0, "ginocchio_db": 6.0, "trucco_db": 0.0, "mix": 1.0,
+         "ascolta_da_hz": 100.0}
+    soglia, tolti, _ = automatico._cerca_soglia(x[:, None].astype(np.float32), p, 1.0)
+    assert tolti == pytest.approx(1.0, abs=0.15) and -30 < soglia < -18, (soglia, tolti)

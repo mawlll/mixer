@@ -39,24 +39,61 @@ def pulisci(ingresso: Path, uscita: Path, p: dict, *, avanza: Avanza = muto) -> 
     r = p["rumore"]
     if r["attivo"] and r["metodo"] == "voce":
         fasi.append((6, lambda x, a: rumore_voce(x, r["riduzione_db"], uscita.parent, avanza=a)))
-    elif r["attivo"]:
-        fasi.append((3, lambda x, a: rumore_spettrale(x, r["riduzione_db"], r["profilo_da"], r["profilo_a"], avanza=a)))
+    elif r["attivo"]:                        # lavora già a blocchi, con un solo profilo per tutto il brano
+        def spettrale(x, a):
+            return rumore_spettrale(x, r["riduzione_db"], r["profilo_da"], r["profilo_a"], avanza=a)
+        spettrale.intero = True
+        fasi.append((3, spettrale))
     if not fasi:
         raise ErroreLavoro("scegli almeno una pulizia")
     avanza(0.0, "leggo la traccia")
     x = io_audio.leggi(ingresso)
-    if not len(x) or np.abs(x).max() < 1e-6:
+    if not len(x) or io_audio.picco(x) < 1e-6:
         raise ErroreLavoro("la traccia è muta: non c'è niente da pulire")
     io_audio.spazio_libero(uscita.parent, x.nbytes)
     tutto, fatto, passi = sum(f[0] for f in fasi), 0, []
     for peso, fai in fasi:
-        x, passo = fai(x, fetta(avanza, 0.02 + 0.93 * fatto / tutto, 0.02 + 0.93 * (fatto + peso) / tutto))
+        x, passo = _a_tratti(fai, x, fetta(avanza, 0.02 + 0.93 * fatto / tutto, 0.02 + 0.93 * (fatto + peso) / tutto))
         passi.append(passo)
         fatto += peso
     avanza(0.96, "scrivo la traccia pulita")
     io_audio.scrivi(uscita, x)
     avanza(1.0)
     return {"passi": passi}
+
+
+_TRATTO, _BORDO = 600 * FS, 10 * FS     # i brani lunghi si puliscono dieci minuti per volta
+
+
+def _a_tratti(fai, x: np.ndarray, avanza: Avanza) -> tuple[np.ndarray, dict]:
+    """Un passo di pulizia su un brano lungo: tratti di dieci minuti con dieci secondi di contesto per lato, uniti con
+    un secondo di incrocio. Sotto i venti minuti, tutto insieme."""
+    n = len(x)
+    if n <= 2 * _TRATTO or getattr(fai, "intero", False):
+        return fai(x, avanza)
+    capi = list(range(0, n - _TRATTO // 2, _TRATTO)) + [n]
+    y, meta, passi = io_audio.vuoto(x.shape), FS // 2, []
+    for k, (da, a) in enumerate(zip(capi, capi[1:])):
+        p, u = max(0, da - _BORDO), min(n, a + _BORDO)
+        z, passo = fai(np.array(x[p:u]), fetta(avanza, k / (len(capi) - 1), (k + 1) / (len(capi) - 1)))
+        passi.append(passo)
+        i, f = da - meta if da else 0, a + meta if a < n else n
+        z = z[i - p:f - p]
+        rampa = ((np.arange(2 * meta) + 0.5) / (2 * meta)).astype(np.float32)[:, None]
+        if da:
+            z[:2 * meta] *= rampa
+        if a < n:
+            z[-2 * meta:] *= rampa[::-1]
+        y[i:f] += z
+    toccati = [q for q in passi if q["valore"]]
+    if not toccati:
+        return y, passi[0]
+    peggio = max(toccati, key=lambda q: q["valore"])
+    return y, {**peggio, "testo": f"Brano lungo, pulito in {len(passi)} tratti: intervento in {len(toccati)}. Nel tratto più colpito: {peggio['testo']}"}
+
+
+def _potenza(x: np.ndarray) -> float:
+    return sum(float(np.square(x[i:i + 20 * FS], dtype=np.float64).sum()) for i in range(0, len(x), 20 * FS)) / max(1, x.size)
 
 
 def _it(v: float, cifre: int = 1) -> str:
@@ -434,7 +471,7 @@ def rumore_spettrale(x: np.ndarray, riduzione_db: float, da: float | None = None
     rumore = _profilo(x, finestra, da, a, fetta(avanza, 0, 0.25))
     minimo = 10 ** (-riduzione_db / 20)
     n, canali = x.shape
-    y = np.empty_like(x)
+    y = io_audio.vuoto(x.shape)
     stato = np.stack([np.zeros(len(rumore)), np.full(len(rumore), minimo)])
     quadri_tot = (n + _FFT) // _SALTO + 1
     coda = np.zeros((_FFT, canali))
@@ -467,7 +504,7 @@ def rumore_spettrale(x: np.ndarray, riduzione_db: float, da: float | None = None
         if u > p:
             y[p:u] = fuori[p - inizio:u - inizio] / norma
     fondo = 10 * math.log10(max(float(rumore.sum()) / (_FFT * _FFT / 4) / canali, 1e-16))
-    dubbio = "" if da is not None or fondo < 10 * math.log10(float(np.mean(np.square(x, dtype=np.float64))) + 1e-16) - 20 else (
+    dubbio = "" if da is not None or fondo < 10 * math.log10(_potenza(x) + 1e-16) - 20 else (
         " Qui la musica non si ferma quasi mai: la stima può contenerne un po'. Più sicuro indicare un tratto di solo rumore.")
     come = "misurato nel tratto scelto" if da is not None else "stimato dai momenti più quieti"
     avanza(1.0)
@@ -478,13 +515,20 @@ def rumore_spettrale(x: np.ndarray, riduzione_db: float, da: float | None = None
 def rumore_voce(x: np.ndarray, riduzione_db: float, cartella: Path, *, avanza: Avanza = muto) -> tuple[np.ndarray, dict]:
     """DeepFilterNet: tiene la voce e abbassa il resto. È fatto per il parlato: su un gruppo intero rovina la musica."""
     ritardo = 1440                          # con -D il programma restituisce 30 ms in meno, in coda
+    coda = ritardo + -len(x) % 480          # e butta l'ultimo blocco di 480 se è incompleto
     appoggio = cartella / f".voce-{os.getpid()}"
     appoggio.mkdir(parents=True, exist_ok=True)
     try:
         # lavora a 16 bit: si porta il picco a -1 dB e si torna indietro dopo
         guadagno = 10 ** (-1 / 20) / max(float(np.abs(x).max()), 1e-9)
         dentro, fuori = appoggio / "voce.wav", appoggio / "u"
-        io_audio.scrivi(dentro, np.concatenate([x * np.float32(guadagno), np.zeros((ritardo, x.shape[1]), np.float32)]), "pcm16")
+        # in coda la fine allo specchio, non zeri: appena l'ingresso tace il programma dà silenzio, 30 ms prima del dovuto
+        z = np.pad(x * np.float32(guadagno), ((0, coda), (0, 0)), "symmetric")
+        # stessa cosa prima di ogni pausa sotto -70 dB: lì si mette un soffio, e in uscita torna quello che c'era
+        quadri = z.reshape(-1, 480, z.shape[1])
+        zitti = np.repeat(np.square(quadri, dtype=np.float64).mean(axis=1) < 10 ** (-70 / 10), 480, axis=0)
+        z[zitti] = np.random.default_rng(1).normal(0, 10 ** (-65 / 20), int(zitti.sum())).astype(np.float32)
+        io_audio.scrivi(dentro, z, "pcm16")
         inizio, atteso = time.monotonic(), max(2.0, len(x) / FS / 15)
 
         def passo(_riga: str | None) -> None:       # il programma non dice a che punto è: si va a stima
@@ -498,6 +542,8 @@ def rumore_voce(x: np.ndarray, riduzione_db: float, cartella: Path, *, avanza: A
         y = io_audio.leggi(fuori / "voce.wav")[:len(x)] / np.float32(guadagno)
         if len(y) < len(x):
             y = np.pad(y, ((0, len(x) - len(y)), (0, 0)))
+        zitti = zitti[:len(x)]
+        y[zitti] = x[zitti] * np.float32(10 ** (-riduzione_db / 20))
     finally:
         shutil.rmtree(appoggio, ignore_errors=True)
     avanza(1.0)

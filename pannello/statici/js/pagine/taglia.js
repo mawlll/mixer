@@ -76,7 +76,7 @@ export async function apri([id]) {
   function aggiorna() {
     cDa.value = tempo(da, true); cA.value = tempo(a, true);
     const troppo = a - da > MAX;
-    lungo.textContent = troppo ? `${tempo(a - da)}: un brano dura al massimo ${MAX / 60} minuti` : `Durata ${tempo(a - da, true)}`;
+    lungo.textContent = troppo ? `${tempo(a - da)}: un brano dura al massimo ${MAX / 3600} ore` : `Durata ${tempo(a - da, true)}`;
     lungo.className = troppo ? "testo-errore" : "";
     bCrea.disabled = troppo;
     for (const [i, r] of [...lista.querySelectorAll(".proposta")].entries()) r.classList.toggle("ora", i === ora);

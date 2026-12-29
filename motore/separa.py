@@ -43,17 +43,18 @@ def separa(ingresso: Path, cartella: Path, parti: int = 4, qualita: str = "norma
 
     x = io_audio.leggi(ingresso)
     lungo, canali = x.shape
-    if not lungo or np.abs(x).max() < 1e-5:
+    if not lungo or io_audio.picco(x) < 1e-5:
         raise ErroreLavoro("la traccia è muta: non c'è niente da separare")
     cartella.mkdir(parents=True, exist_ok=True)
-    io_audio.spazio_libero(cartella, parti * x.nbytes)
+    # brano lungo: sullo stesso disco stanno anche le parti grezze e gli array d'appoggio. Meglio dirlo ora che dopo ore
+    io_audio.spazio_libero(cartella, (parti + (4 if x.nbytes >= io_audio.GRANDE else 1)) * x.nbytes)
     avanza(0.01, "separo le parti")
     y = io_audio.ricampiona(x, FS, FS_DEMUCS)
     # stessa normalizzazione per tutto il brano, come fa Demucs: a blocchi darebbe scalini di livello
-    medio = y.mean(axis=1)
-    centro, scala = float(medio.mean()), float(medio.std()) + 1e-8
+    medio = io_audio.mono(y)
+    centro, scala = float(medio.mean()), _scarto(medio) + 1e-8
     if scala < 1e-6:            # mono in controfase: la somma è zero ma il suono c'è
-        scala = float(y.std()) + 1e-8
+        scala = _scarto(y) + 1e-8
     del medio
 
     n = len(y)
@@ -105,11 +106,14 @@ def separa(ingresso: Path, cartella: Path, parti: int = 4, qualita: str = "norma
         del y, modello
 
         # a 48 kHz, una parte per volta, sottraendola dall'originale: quello che resta è il residuo
-        resto = x.copy()
+        resto = io_audio.copia(x)
         for i, (g, f) in enumerate(zip(grezzi, file)):
             avanza(0.91 + 0.08 * i / len(file), "scrivo le parti")
-            parte = io_audio.ricampiona(np.fromfile(g, np.float32).reshape(-1, canali), FS_DEMUCS, FS)
-            parte = parte[:lungo] if len(parte) >= lungo else np.pad(parte, ((0, lungo - len(parte)), (0, 0)))
+            parte = io_audio.ricampiona(np.asarray(np.memmap(g, np.float32, "r")).reshape(-1, canali), FS_DEMUCS, FS)
+            if len(parte) < lungo:
+                corta, parte = parte, io_audio.vuoto((lungo, canali))
+                parte[:len(corta)] = corta
+            parte = parte[:lungo]
             resto -= parte
             io_audio.scrivi(f, parte)
             g.unlink()
@@ -123,7 +127,15 @@ def separa(ingresso: Path, cartella: Path, parti: int = 4, qualita: str = "norma
 
 
 def _rms(x: np.ndarray) -> float:
-    return math.sqrt(float(np.mean(np.square(x, dtype=np.float64)))) if x.size else 0.0
+    return math.sqrt(sum(float(np.square(x[i:i + 20 * FS], dtype=np.float64).sum()) for i in range(0, len(x), 20 * FS)) / x.size) if x.size else 0.0
+
+
+def _scarto(x: np.ndarray) -> float:
+    """Scarto quadratico medio; a pezzi quando il brano è lungo, per non farne una copia."""
+    if x.nbytes < io_audio.GRANDE:
+        return float(x.std())
+    m = float(x.mean(dtype=np.float64))
+    return math.sqrt(sum(float(np.square(x[i:i + 20 * FS] - m, dtype=np.float64).sum()) for i in range(0, len(x), 20 * FS)) / x.size)
 
 
 # ------------------------------------------------------------------------------ completo meno strumentale
@@ -214,14 +226,14 @@ def sottrai(completo: Path, strumentale: Path, uscita: Path, *, avanza: Avanza =
     c, s = io_audio.leggi(completo), io_audio.leggi(strumentale)
     if min(len(c), len(s)) < 2 * FS:
         raise ErroreLavoro("le tracce sono troppo corte: servono almeno 2 secondi")
-    if min(np.abs(c).max(), np.abs(s).max()) < 1e-5:
+    if min(io_audio.picco(c), io_audio.picco(s)) < 1e-5:
         raise ErroreLavoro("una delle due tracce è muta")
     if c.shape[1] != s.shape[1]:
-        c, s = (np.repeat(v, 2, axis=1) if v.shape[1] == 1 else v for v in (c, s))
+        c, s = (_doppia(v) if v.shape[1] == 1 else v for v in (c, s))
     io_audio.spazio_libero(uscita.parent, c.nbytes)
 
     avanza(0.02, "allineo le due tracce")
-    mc, ms = c.mean(axis=1), s.mean(axis=1)
+    mc, ms = io_audio.mono(c), io_audio.mono(s)
     grezzo = allinea.trova_scarto(c, s)
     avanza(0.25, "allineo le due tracce")
     n = min(_FINESTRA, len(c) // 2)
@@ -292,7 +304,7 @@ def sottrai(completo: Path, strumentale: Path, uscita: Path, *, avanza: Avanza =
     basso = butter(4, (35, 75), "bandpass", fs=FS, output="sos")
     stati = [np.zeros((basso.shape[0], 2, c.shape[1])) for _ in range(2)]
     prima, dopo, bassi = [], [], [0.0, 0.0]
-    with io_audio.Scrittore(uscita, c.shape[1]) as f:
+    with io_audio.Scrittore(uscita, c.shape[1], attesi=len(c)) as f:
         for primo in range(0, len(c), 20 * FS):
             avanza(0.7 + 0.28 * primo / len(c), "sottraggo lo strumentale")
             x = c[primo:primo + 20 * FS]
@@ -328,6 +340,12 @@ def sottrai(completo: Path, strumentale: Path, uscita: Path, *, avanza: Avanza =
     avanza(1.0)
     return {"credibile": bool(credibile), "fiducia": round(fiducia, 3), "scarto_s": round(a / FS, 6), "deriva_ppm": round(b * 1e6, 3),
             "guadagno_db": round(_db(abs(g)), 2), "residuo_db": round(residuo, 1), "testo": testo}
+
+
+def _doppia(x: np.ndarray) -> np.ndarray:
+    y = io_audio.vuoto((len(x), 2))
+    y[:] = x
+    return y
 
 
 def _mediana_pesata(v: np.ndarray, peso: np.ndarray) -> float:

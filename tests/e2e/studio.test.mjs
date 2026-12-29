@@ -173,6 +173,71 @@ test("confronto: volume pari davvero, passaggio, alla cieca, motivi, preferita",
   puliti(p); await p.context().close();
 });
 
+test("il ciclo si chiude senza schiocco, nel banco e nel confronto", PIANI, async () => {
+  const p = await pagina(b); await banco(p); const id = await id1(p), chiesti = [];
+  p.on("request", (r) => { const m = r.url().match(/tracce\/(\d+)\/audio\?da=([\d.]+)/); if (m && Number(m[1]) === id) chiesti.push(Number(m[2])); });
+  await suona(p);
+  // seno a 440 Hz e armoniche: con questa fine il taglio nudo cade lontano dallo zero
+  const prova = (da, a) => p.evaluate(async ([id, da, a]) => {
+    const au = window.__audio, x0 = (b) => b.getChannelData(0), salto = (x, n = x.length) => Math.abs(x[n - 1] - x[0]), passo = (x) => x.reduce((m, v, i) => (i ? Math.max(m, Math.abs(v - x[i - 1])) : 0), 0);
+    au.tratto(da, a);
+    for (let i = 0; i < 200 && !au.buffer.get(id); i++) await new Promise((f) => setTimeout(f, 50));
+    const nudo = x0(await au.ctx.decodeAudioData(await (await fetch(`/api/tracce/${id}/audio?da=${da}&a=${a}`)).arrayBuffer())), cucito = x0(au.buffer.get(id));
+    let diversi = 0; for (let i = 0; i < nudo.length; i++) if (nudo[i] !== cucito[i]) diversi++;
+    return { nudo: salto(nudo), cucito: salto(cucito), passo: passo(nudo), diversi, lunghi: [nudo.length, cucito.length], dentro: [passo(cucito)] };
+  }, [id, da, a]);
+  for (const [da, a, tetto] of [[5, 15 + 0.2 / 440, 480], [0, 10 + 0.2 / 440, 288]]) {
+    const r = await prova(da, a), testo = JSON.stringify(r); p.salti = [...(p.salti ?? []), testo];
+    assert.ok(r.nudo > r.passo * 1.5, `prova che non prova: ${testo}`); assert.ok(r.cucito <= r.passo, testo);
+    assert.equal(r.lunghi[0], r.lunghi[1]); assert.ok(r.diversi <= tetto, testo); assert.ok(r.dentro[0] <= r.passo * 1.5, testo);
+  }
+  console.log("salti banco", p.salti.join(" "));
+  // 120 s sono il massimo del server: lì niente testa, o la richiesta verrebbe rifiutata
+  await p.evaluate(() => { window.__audio.tratto(5, 125); }); await p.waitForFunction(() => window.__audio.suona);
+  assert.deepEqual(chiesti.map((x) => Math.round(x * 100) / 100).slice(-1), [5]); assert.ok(chiesti.some((x) => Math.abs(x - 4.99) < 1e-6));
+  const c = await p.evaluate(async (id) => {
+    const { Confronto } = await import("/statici/js/audio/confronto.js"), c = new Confronto(), salto = (v) => { const x = v.buffer.getChannelData(0), n = Math.round(c.ciclo * 48000); return Math.abs(x[n - 1] - x[0]); };
+    const voce = (chiave, taglio) => ({ chiave, carica: async (ctx, da, a) => ctx.decodeAudioData(await (await fetch(`/api/tracce/${id}/audio?da=${da}&a=${a - taglio}`)).arrayBuffer()) });
+    const lunga = voce("lunga", 0), a = 15 + 0.2 / 440;
+    await c.prepara([lunga], 5, a); c.avvia(); const intera = c.voci[0].buffer.getChannelData(0).slice(), uno = salto(c.voci[0]);
+    // arriva una voce più corta: il ciclo si accorcia e la giunta della prima si rifà più indietro
+    await c.prepara([lunga, voce("corta", 1)], 5, a); if (!c.suona) c.avvia();
+    const due = c.voci.map(salto), n = Math.round(c.ciclo * 48000), x = c.voci[0].buffer.getChannelData(0); let oltre = 0; for (let i = n; i < x.length - 480; i++) if (x[i] !== intera[i]) oltre++;
+    const fuori = { uno, due, oltre, ciclo: c.ciclo }; c.chiudi(); return fuori;
+  }, id);
+  console.log("salti confronto", JSON.stringify(c));
+  assert.ok([c.uno, ...c.due].every((x) => x < 0.05), JSON.stringify(c)); assert.equal(c.oltre, 0); assert.ok(Math.abs(c.ciclo - 9 - 0.2 / 440) < 1e-4);
+  puliti(p); await p.context().close();
+});
+
+test("banco: i cambi non salvati si riprendono dopo una caduta del browser", PIANI, async () => {
+  const c = await b.newContext({ viewport: { width: 1440, height: 900 }, locale: "it-IT" }), nuova = async () => { const p = await c.newPage(); p.errori = []; p.on("pageerror", (e) => p.errori.push(e.message)); p.vai = async (via) => { await p.goto(`${STUDIO}/#/${via}`); await p.waitForSelector("main > *:not(.vuoto)"); }; return p; };
+  const v = (await api(`/brani/${stereo}/versioni`))[0].id, chiavi = (p) => p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("bozza."))), dialogo = 'dialog >> text="Riprendi"';
+  let p = await nuova(); await banco(p, `${stereo}/${v}`); const id = await id1(p), via = ["tracce", id, "gain_db"], prima = await leggi(p, via);
+  // quattro bozze vecchie più una guasta: alla sesta se ne va la più vecchia
+  await p.evaluate(() => { for (let i = 1; i <= 5; i++) localStorage.setItem(`bozza.90000${i}`, i === 3 ? "{guasta" : JSON.stringify({ quando: i, radice: {} })); });
+  await p.evaluate((x) => window.__stato.imposta(x, -9.5, "prova"), via);
+  await p.waitForFunction((k) => localStorage.getItem(k), `bozza.${v}`, { timeout: 5000 });
+  assert.deepEqual((await chiavi(p)).sort(), [`bozza.${v}`, "bozza.900001", "bozza.900002", "bozza.900004", "bozza.900005"].sort());
+  await p.close();                                               // senza beforeunload: come una caduta
+  p = await nuova(); await banco(p, `${stereo}/${v}`); await p.click(dialogo); await p.waitForFunction(() => !document.querySelector("dialog[open]") && window.__stato.sporco);
+  assert.equal(await leggi(p, via), -9.5); assert.equal(await p.locator(".sporco").textContent(), "Non salvata");
+  await p.keyboard.press("Control+z"); assert.equal(await leggi(p, via), prima, "la ripresa si annulla"); await p.keyboard.press("Control+y"); await p.close();
+  // anche dal collegamento senza versione si arriva alla bozza
+  p = await nuova(); p.goto(`${STUDIO}/#/banco/${stereo}`); await p.waitForSelector(dialogo); assert.ok(p.url().endsWith(`/${v}`), p.url()); await p.keyboard.press("Escape"); await p.close();
+  p = await nuova(); await banco(p, `${stereo}/${v}`); await p.click('dialog >> text="Butta"'); await p.waitForFunction((k) => !localStorage.getItem(k), `bozza.${v}`);
+  assert.equal(await leggi(p, via), prima);
+  // uscire buttando i cambi, o salvarli, toglie anche la bozza
+  for (const come of ["Butta i cambi", "Salva ed esci"]) {
+    await p.evaluate((x) => window.__stato.imposta(x, -8, "prova"), via); await p.waitForFunction((k) => localStorage.getItem(k), `bozza.${v}`, { timeout: 5000 });
+    await p.evaluate(() => { location.hash = "#/lavori"; }); await p.click(`dialog >> text="${come}"`);
+    if (come === "Salva ed esci") { await p.fill("dialog input", "Dalla bozza"); await p.keyboard.press("Enter"); }
+    await p.waitForSelector('h1:text-is("Lavori")'); await p.waitForTimeout(2300); assert.ok(!(await chiavi(p)).includes(`bozza.${v}`), come);
+    if (come === "Butta i cambi") { await p.vai(`banco/${stereo}/${v}`); await p.waitForSelector(".canale"); await p.waitForTimeout(300); assert.equal(await p.locator("dialog[open]").count(), 0); }
+  }
+  assert.deepEqual(p.errori, []); await c.close();
+});
+
 test("progetto: caricamento a pezzi con ripresa, dal disco, cestino e ritorno; taglia: proposte e brano", PIANI, async () => {
   const p = await pagina(b), nome = "Nuovo gruppo";
   await p.vai(""); await p.click('text="Nuovo progetto"'); await p.fill("dialog input", nome); await p.keyboard.press("Enter"); await p.waitForSelector(".deposito");

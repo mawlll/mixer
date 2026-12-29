@@ -35,3 +35,14 @@ test("LUFS: seno 997 Hz stereo a -23 dBFS = -23 LUFS (EBU 3341)", () => {
   const x = Float32Array.from({ length: 48000 * 5 }, (_, i) => 10 ** (-23 / 20) * Math.sin(2 * Math.PI * 997 * i / 48000));
   assert.ok(Math.abs(lufs([x, x]) + 23) < 0.1, String(lufs([x, x])));
 });
+test("compressore che ascolta da 100 Hz: stessi numeri del motore, spento o mancante = come prima, si accende al volo", () => {
+  const segnale = () => Float64Array.from({ length: 96000 }, (_, i) => { const t = (i % 24000) / 48000; return 0.7 * Math.sin(2 * Math.PI * 60 * t) * Math.exp(-t / 0.08) + 0.15 * Math.sin(2 * Math.PI * 1000 * i / 48000); });
+  const p = { attivo: true, soglia_db: -20, rapporto: 2.5, attacco_ms: 15, rilascio_ms: 120, ginocchio_db: 9, trucco_db: 0, mix: 1 };
+  const passa = (e, x, da = 0) => { for (let i = da; i < x.length; i += 128) { const b = x.subarray(i, i + 128); e.passa([b], b.length); } return x; };
+  const y = passa(new Compressore({ ...p, ascolta_da_hz: 100 }), segnale()), prima = passa(new Compressore(p), segnale());
+  for (const [k, v] of [[1000, 0.32615716787897703], [24500, -0.2746249486071698], [50123, -0.12605059094594556], [95999, -0.016221280211649904]]) assert.ok(Math.abs(y[k] - v) < 1e-9, `${k}: ${y[k]}`);
+  assert.deepEqual(passa(new Compressore({ ...p, ascolta_da_hz: 0 }), segnale()), prima);
+  const e = new Compressore(p), x = segnale();
+  e.regola({ ...p, ascolta_da_hz: 100 }); assert.deepEqual(passa(e, x), y);
+  e.regola(p); assert.equal(e.f, null);
+});

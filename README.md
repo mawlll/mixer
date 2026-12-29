@@ -56,7 +56,7 @@ Off by default. Set `COMPOSE_PROFILES=fuori` and `ACCESSO_SITO` in `.env`, and p
 - Automatic choices follow measurements and rules, not an ear. Treat them as a starting point.
 - Parts taken out of a finished mix keep traces of the others. The program writes how well the separation went.
 - The preview leaves out limiter, final loudness and reference matching: they are in the rendered file only. Preview saturation is not oversampled, so it can sound harsher than the render.
-- Songs up to 20 minutes.
+- Imported files up to 4 GB. Songs have no length limit; long ones work from disk, take longer and need tens of GB free in the audio folder.
 - No VST plug-ins.
 
 ## Building and tests

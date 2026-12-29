@@ -5,6 +5,7 @@ Ordine: eq, compressore, saturazione, larghezza, mono sotto, abbina, volume vers
 """
 import math
 import os
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -16,12 +17,14 @@ from numba import njit
 from comune.avanzamento import Avanza, fetta, muto
 from comune.errori import ErroreLavoro
 
+from .io_audio import copia, picco as picco_campioni, vuoto
 from .effetti import FS, Catena, Compressore, Convolutore, Larghezza, MonoSotto, Stadio, entra, lin, stadi_dinamica
 
 BLOCCO = 10 * FS
 FILI = min(8, os.cpu_count() or 1)
 PASSO = FS // 10                    # le energie si tengono ogni 100 ms: bastano per LUFS e LRA
 ANTICIPO = 240                      # 5 ms: il limiter vede arrivare il picco e scende con dolcezza
+TENUTA = 1000                       # 21 ms, con l'anticipo un periodo a 39 Hz: fra una cima e l'altra di un basso il limiter non risale
 MARGINE_DB = 0.1                    # il limiter punta appena sotto il tetto
 GUADAGNO_MAX_DB = 40.0              # oltre, si alzerebbe solo il fruscio
 SPINTA_MAX_DB = 20.0                # quanto si insiste oltre il guadagno semplice, quando il limiter mangia volume
@@ -84,6 +87,35 @@ def _k_picchi(x, da, a, fasi, fuori):
                 s += fasi[f, k] * x[i + 1 + k]
             m = max(m, abs(s))
         fuori[i - da] = max(fuori[i - da], m)
+
+
+@njit(cache=True, nogil=True)
+def _k_gravi(x, m, tenuta):
+    """Strada dei gravi del limiter: alza m (inviluppo del picco vero) al massimo dei gravi negli ultimi `tenuta` campioni.
+
+    Gravi = passa basso a 500 Hz, un polo, col 2% in più che gli toglie sotto i 100 Hz: se no la strada dei picchi
+    spunterebbe ancora a ogni mezza onda. Il resto del suono non è trattenuto: colpi e voci rilasciano come sempre."""
+    a = 1.0 - math.exp(-2 * math.pi * 500 / FS)
+    z = np.zeros(x.shape[1])
+    coda_i = np.empty(tenuta + 1, np.int64)     # coda monotona, come in _k_riduzione
+    coda_v = np.empty(tenuta + 1)
+    testa = quanti = 0
+    for i in range(x.shape[0]):
+        v = 0.0
+        for c in range(x.shape[1]):
+            z[c] += a * (x[i, c] - z[c])
+            if abs(z[c]) < 1e-25:               # niente denormali nei silenzi
+                z[c] = 0.0
+            v = max(v, abs(z[c]))
+        while quanti and coda_v[(testa + quanti - 1) % (tenuta + 1)] <= v:
+            quanti -= 1
+        q = (testa + quanti) % (tenuta + 1)
+        coda_i[q], coda_v[q] = i, v
+        quanti += 1
+        if coda_i[testa] <= i - tenuta:
+            testa = (testa + 1) % (tenuta + 1)
+            quanti -= 1
+        m[i] = max(m[i], coda_v[testa] * 1.02)
 
 
 @njit(cache=True, nogil=True)
@@ -207,16 +239,22 @@ def _prepara(x: np.ndarray) -> np.ndarray:
     if x.ndim == 1:
         x = x[:, None]
     x = np.ascontiguousarray(x, dtype=np.float32)
-    if not np.isfinite(x).all():
-        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    if not all(np.isfinite(x[i:i + BLOCCO]).all() for i in range(0, len(x), BLOCCO)):
+        x = copia(x)
+        for i in range(0, len(x), BLOCCO):
+            np.nan_to_num(x[i:i + BLOCCO], copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     return x
 
 
 def _inviluppo_vero(x: np.ndarray, avanza: Avanza = muto) -> np.ndarray:
     """Per ogni campione il massimo assoluto (tutti i canali) del segnale a 4x nel suo intorno: da quello prima a quello dopo."""
     n = len(x)
-    fuori = np.zeros(n + 1, dtype=np.float32)   # fuori[i] = fra il campione i-1 e il campione i
-    canali = [np.concatenate((np.zeros(_META + 1, np.float32), x[:, c], np.zeros(_META + 1, np.float32))) for c in range(x.shape[1])]
+    fuori = vuoto(n + 1)   # fuori[i] = fra il campione i-1 e il campione i
+    canali = [vuoto(n + 2 * (_META + 1)) for _ in range(x.shape[1])]
+    for c, riga in enumerate(canali):
+        for i in range(0, n, BLOCCO):
+            v = x[i:i + BLOCCO, c]
+            riga[_META + 1 + i:_META + 1 + i + len(v)] = v
 
     def pezzo(da: int) -> None:
         a = min(n + 1, da + BLOCCO)
@@ -227,13 +265,30 @@ def _inviluppo_vero(x: np.ndarray, avanza: Avanza = muto) -> np.ndarray:
     with ThreadPoolExecutor(FILI) as fili:
         for i, _ in enumerate(fili.map(pezzo, tagli)):
             avanza((i + 1) / len(tagli))
-    return np.maximum(fuori[:-1], fuori[1:])
+    for i in range(0, n, BLOCCO):               # sul posto, un blocco per volta: quello dopo non è ancora stato toccato
+        a = min(n, i + BLOCCO)
+        fuori[i:a] = np.maximum(fuori[i:a], fuori[i + 1:a + 1])
+    return fuori[:-1]
 
 
 def picco_vero(audio: np.ndarray) -> float:
     """Ampiezza (non dB) del picco vero a 4x."""
     x = _prepara(audio)
     return float(_inviluppo_vero(x).max(initial=0.0))
+
+
+def picco_vero_pezzi(pezzi: Iterable[np.ndarray]) -> float:
+    """picco_vero di un file letto a pezzi. Un taglio netto inventa picchi: attorno a ogni giunta contano solo i campioni
+    che hanno tutti i vicini veri. I pezzi, tranne l'ultimo, sono lunghi almeno due bordi."""
+    bordo, massimo, prima = _META + 1, 0.0, None
+    for x in pezzi:
+        if prima is not None:
+            massimo = max(massimo, float(_inviluppo_vero(prima)[salta:-bordo].max(initial=0.0)))
+            x, salta = np.concatenate((prima[-2 * bordo:], x)), bordo
+        else:
+            salta = 0
+        prima = _prepara(x)
+    return massimo if prima is None else max(massimo, float(_inviluppo_vero(prima)[salta:].max(initial=0.0)))
 
 
 def _db(a: float) -> float | None:
@@ -249,7 +304,7 @@ def _misura(audio: np.ndarray) -> dict:
     x = _prepara(audio)
     e = _energie(x)
     lu, lra = _lufs(e, len(x)), _lra(e, len(x))
-    picco = float(np.abs(x).max(initial=0.0))
+    picco = picco_campioni(x)
     quadrati = np.zeros(x.shape[1])
     incrocio = 0.0
     for i in range(0, len(x), BLOCCO):
@@ -267,8 +322,8 @@ def _misura(audio: np.ndarray) -> dict:
 
 # ------------------------------------------------------------------------------ limiter
 def _limita(x: np.ndarray, m: np.ndarray, guadagno_db: float, tetto_db: float, rilascio_ms: float) -> tuple[np.ndarray, float]:
-    """Applica guadagno e limiter (m = _inviluppo_vero(x)), ricontrolla il picco vero e, se serve, stringe."""
-    R, y = np.empty(len(x), np.float32), np.empty_like(x)
+    """Applica guadagno e limiter (m = _inviluppo_vero(x) passato da _k_gravi), ricontrolla il picco vero e, se serve, stringe."""
+    R, y = vuoto(len(x)), vuoto(x.shape)
     cr, mira, g = math.exp(-1 / (rilascio_ms * 0.001 * FS)), tetto_db - MARGINE_DB, lin(guadagno_db)
     for _ in range(6):
         massimo = _k_riduzione(m, g, mira, cr, ANTICIPO // 2, R)
@@ -286,7 +341,8 @@ def limiter(x: np.ndarray, tetto_db: float, rilascio_ms: float) -> tuple[np.ndar
     x = _prepara(x)
     m = _inviluppo_vero(x)
     if float(m.max(initial=0.0)) <= lin(tetto_db):
-        return x.copy(), 0.0
+        return copia(x), 0.0
+    _k_gravi(x, m, TENUTA)
     return _limita(x, m, 0.0, tetto_db, rilascio_ms)
 
 
@@ -391,7 +447,7 @@ def _abbina(x: np.ndarray, riferimento: Path, intensita: float, avanza: Avanza, 
     curva = curva_abbina(mix_db, rif_db, intensita)
     h = _fir(curva)
     lat, conv = len(h) // 2, Convolutore(np.repeat(h[:, None], x.shape[1], axis=1))
-    y = np.empty_like(x)
+    y = vuoto(x.shape)
     for i in range(0, len(x) + lat, BLOCCO):
         b = np.zeros((min(BLOCCO, len(x) + lat - i), x.shape[1]))
         vero = x[i:i + len(b)]
@@ -424,7 +480,7 @@ def _catena(p: dict) -> Catena:
 
 def _passa(x: np.ndarray, catena: Catena, avanza: Avanza) -> np.ndarray:
     n, lat = len(x), catena.lat
-    y = np.empty_like(x)
+    y = vuoto(x.shape)
     for i in range(0, n + lat, BLOCCO):
         m = min(BLOCCO, n + lat - i)
         b = np.zeros((m, x.shape[1]))
@@ -439,7 +495,7 @@ def _passa(x: np.ndarray, catena: Catena, avanza: Avanza) -> np.ndarray:
 
 def _cerca_guadagno(x, m, bersaglio, partenza, tetto_db, rilascio_ms, avanza) -> tuple[float, float]:
     """Il guadagno che, DOPO il limiter, dà il volume voluto. Torna (guadagno in dB, LUFS ottenuti)."""
-    R = np.empty(len(x), np.float32)
+    R = vuoto(len(x))
     cr = math.exp(-1 / (rilascio_ms * 0.001 * FS))
     g = bersaglio - partenza
     fine = min(GUADAGNO_MAX_DB, g + SPINTA_MAX_DB)
@@ -492,6 +548,8 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
     m = _inviluppo_vero(x, fetta(avanza, 0.55, 0.65))
     picco = float(m.max(initial=0.0))
     parte = _sorveglia(avanza, 0.65, lufs, x)
+    if lim["attivo"]:
+        _sorveglia(avanza, 0.65, _k_gravi, x, m, TENUTA)        # dopo `picco`: da qui m serve solo al limiter
     guadagno = 0.0
     if voluto is not None:
         if parte is None:
@@ -520,7 +578,7 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
             guadagno -= di
             avvisi.append({"livello": "attenzione", "testo": f"Limiter spento e picchi oltre il massimo: volume abbassato di {di:.1f} dB "
                            "per non distorcere."})
-        y = x.copy() if guadagno == 0 else np.empty_like(x)
+        y = copia(x) if guadagno == 0 else vuoto(x.shape)
         if guadagno != 0:
             _k_applica(x, _NIENTE, lin(guadagno), y)
     info["guadagno_db"] = round(guadagno, 2)

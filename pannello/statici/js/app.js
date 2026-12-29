@@ -55,7 +55,7 @@ async function lascia() {
     [{ testo: "Butta i cambi", valore: "butta" }, { testo: "Resta qui", valore: null }, { testo: "Salva ed esci", valore: "salva", tipo: "primo" }]);
   const mia = (uscita = [...document.querySelectorAll("dialog[open]")].at(-1)), r = await risposta;
   if (uscita === mia) uscita = null;
-  if (r === "butta") return true;
+  if (r === "butta") { pagina.butta?.(); return true; }
   return r === "salva" ? pagina.salva() : false;
 }
 async function vai() {

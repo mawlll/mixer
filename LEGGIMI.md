@@ -67,7 +67,7 @@ Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
 - L'anteprima della saturazione non è sovracampionata: può suonare più aspra della resa.
 - La separazione aspetta se al computer manca memoria. Dalla pagina Lavori si può premere «Parti comunque».
 - Un file interrotto a metà viene accettato con la durata che ha, con un avviso.
-- Brani fino a 20 minuti, file fino a 4 GB.
+- File importati fino a 4 GB. I brani non hanno un limite di durata: quelli lunghi lavorano su disco, più lenti, e chiedono decine di GB liberi nella cartella audio.
 
 ## Per chi tocca il codice
 `INTERFACCE.md` ha le firme, `motore/FORMULE.md` le formule comuni a motore e anteprima (se cambia una, cambiano tutti e due e si rilancia `tests/vettori/genera.py`).

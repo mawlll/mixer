@@ -1,0 +1,89 @@
+# Prove su macchine pulite di GitHub: Linux con Docker, Linux con Podman, Mac Intel con Docker (Colima), ponte con una scheda ad anello.
+name: prove
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["sito/**", "**.md"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prove-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {nome: Linux con Docker, macchina: ubuntu-24.04, compose: docker compose, motore: docker}
+          - {nome: Linux con Podman, macchina: ubuntu-24.04, compose: podman-compose, motore: podman}
+          - {nome: Mac Intel con Docker, macchina: macos-15-intel, compose: docker compose, motore: docker}
+    name: studio, ${{ matrix.nome }}
+    runs-on: ${{ matrix.macchina }}
+    timeout-minutes: 90
+    env:
+      COMPOSE: ${{ matrix.compose }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - if: matrix.motore == 'podman'
+        run: pipx install podman-compose==1.6.0 && podman --version && podman-compose --version
+      - if: runner.os == 'macOS'
+        run: |
+          brew install --quiet colima docker docker-compose docker-buildx
+          mkdir -p ~/.docker && echo "{\"cliPluginsExtraDirs\": [\"$(brew --prefix)/lib/docker/cli-plugins\"]}" > ~/.docker/config.json
+          colima start --cpu 4 --memory 10 --disk 40
+          docker version
+      - name: Costruisci
+        run: $COMPOSE build
+      - name: Accendi
+        run: |
+          python3 tests/studio_vero.py genera
+          $COMPOSE up -d
+          for i in $(seq 90); do curl -sf http://127.0.0.1:28484/api/salute | grep -q '"operaio_vivo": *true' && break; sleep 2; done
+          curl -sf http://127.0.0.1:28484/api/salute
+      - name: Giro intero
+        run: python3 tests/studio_vero.py
+      - name: Prove del pannello
+        run: |
+          ${{ matrix.motore }} build -q --platform linux/amd64 --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
+          ${{ matrix.motore }} run --rm --network none --tmpfs /tmp -v "$PWD:/app:ro" mixaggio_pannello:prove
+        if: matrix.motore == 'docker' && runner.os == 'Linux'
+      - if: failure()
+        run: ${{ matrix.motore }} ps -a; ${{ matrix.motore }} logs mixaggio_pannello --tail 40; ${{ matrix.motore }} logs mixaggio_operaio --tail 40
+
+  ponte:
+    strategy:
+      fail-fast: false
+      matrix:
+        macchina: [ubuntu-24.04, macos-latest, macos-15-intel]
+    name: ponte, ${{ matrix.macchina }}
+    runs-on: ${{ matrix.macchina }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with: {python-version: "3.13"}
+      - name: Scheda ad anello (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq libportaudio2 linux-modules-extra-$(uname -r)
+          sudo modprobe snd-aloop && sudo chmod a+rw /dev/snd/*
+      - name: Scheda ad anello (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 5
+      - name: Installa il ponte
+        run: sh ponte/installa.sh --elenco
+      - name: Prove del ponte
+        run: |
+          python -m venv /tmp/v && /tmp/v/bin/pip install -q --require-hashes --only-binary :all: --no-deps -r requirements-pannello.txt && /tmp/v/bin/pip install -q --require-hashes --only-binary :all: --no-deps -r requirements-prove.txt
+          /tmp/v/bin/python -m pytest -q -p no:cacheprovider tests/test_ponte.py
+      - name: Registra davvero dalla scheda ad anello
+        run: if [ "$RUNNER_OS" = Linux ]; then ponte/.venv/bin/python tests/scheda_vera.py ",1)" ",0)"; else ponte/.venv/bin/python tests/scheda_vera.py BlackHole; fi

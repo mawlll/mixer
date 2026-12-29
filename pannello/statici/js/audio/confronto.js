@@ -3,6 +3,29 @@ import { byte } from "../api.js";
 import { lufs } from "./dinamica.js";
 
 const FS = 48000;
+export const GIUNTA_S = 0.01;          // audio di prima dell'inizio: serve a chiudere il ciclo senza schiocco
+
+/** Separa i 10 ms chiesti in più davanti: restano il tratto vero e la sua testa. */
+export function stacca(ctx, b) {
+  const n = Math.round(GIUNTA_S * b.sampleRate), buffer = ctx.createBuffer(b.numberOfChannels, b.length - n, b.sampleRate), testa = [];
+  for (let c = 0; c < b.numberOfChannels; c++) { const x = b.getChannelData(c); testa.push(x.slice(0, n)); buffer.copyToChannel(x.subarray(n), c); }
+  return { buffer, testa };
+}
+/** Chiude il ciclo di `n` campioni sul posto: la fine scivola in quello che precede l'inizio; senza testa, 3 ms di rampa ai due capi.
+    Torna la funzione che rimette i campioni com'erano. */
+export function cuci(b, testa, n = b.length) {
+  const m = Math.min(testa ? testa[0].length : Math.round(0.003 * b.sampleRate), n >> 1), prima = [];
+  for (let c = 0; c < b.numberOfChannels; c++) {
+    const x = b.getChannelData(c), t = testa?.[c];
+    prima.push([x.slice(0, m), x.slice(n - m, n)]);
+    for (let i = 0; i < m; i++) {
+      const k = (i + 1) / m;
+      x[n - m + i] = x[n - m + i] * (1 - k) + (t ? t[t.length - m + i] * k : 0);
+      if (!t) x[i] *= i / m;
+    }
+  }
+  return () => prima.forEach(([x, y], c) => { b.copyToChannel(x, c); b.copyToChannel(y, c, n - m); });
+}
 
 /** Un tratto di un WAV PCM 16/24 o float 32 senza scaricare il file intero: prima l'intestazione, poi solo i byte che servono. */
 export async function trattoWav(via, da, a, segnale) {
@@ -47,12 +70,12 @@ export class Confronto extends EventTarget {
       if (v.buffer) continue;
       v.errore = null;
       try {
-        const b = await v.carica(this.ctx, da, a, signal);
+        const prima = da >= GIUNTA_S, b = await v.carica(this.ctx, prima ? da - GIUNTA_S : da, a, signal);
         if (signal.aborted) return;
         const canali = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
         let picco = 0;
         for (const c of canali) for (let i = 0; i < c.length; i++) { const x = Math.abs(c[i]); if (x > picco) picco = x; }
-        Object.assign(v, { buffer: b, lufs: lufs(canali), piccoDb: 20 * Math.log10(picco || 1e-8) });
+        Object.assign(v, prima ? stacca(this.ctx, b) : { buffer: b }, { lufs: lufs(canali), piccoDb: 20 * Math.log10(picco || 1e-8) });
       } catch (e) { if (signal.aborted) return; v.errore = e.message; }
       this.#di();
       await new Promise((f) => setTimeout(f));            // un respiro all'interfaccia fra una voce e l'altra
@@ -79,6 +102,7 @@ export class Confronto extends EventTarget {
     this.ciclo = Math.min(...vive.map((v) => v.buffer.duration));
     this.#t0 = via - (this.#scarto % this.ciclo);
     for (const v of vive) {
+      if (v.giro !== this.ciclo) { v.scuci?.(); v.scuci = cuci(v.buffer, v.testa, Math.round(this.ciclo * v.buffer.sampleRate)); v.giro = this.ciclo; }
       v.g = new GainNode(this.ctx, { gain: this.#livello(v) });
       v.s = new AudioBufferSourceNode(this.ctx, { buffer: v.buffer, loop: true, loopStart: 0, loopEnd: this.ciclo });
       v.s.connect(v.g).connect(this.uscita);

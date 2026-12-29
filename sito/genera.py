@@ -55,7 +55,7 @@ T = {
     ("Non ha orecchie", "Il mix automatico segue misure e regole. È un punto di partenza da ascoltare e correggere."),
     ("Parti separate", "Quelle ricavate da un file già mescolato hanno residui delle altre. Accanto alla traccia c'è scritto quanto la separazione è riuscita."),
     ("Anteprima", "Limiter, volume finale e somiglianza al riferimento si sentono solo nel file reso. La saturazione in anteprima può suonare più aspra."),
-    ("Durata", "Brani fino a 20 minuti."), ("Plugin", "Niente VST."), ("Lingua", "L'interfaccia è in italiano.")]),
+    ("File", "Fino a 4 GB l'uno. I brani non hanno limite di durata: quelli molto lunghi chiedono più tempo e spazio su disco."), ("Plugin", "Niente VST."), ("Lingua", "L'interfaccia è in italiano.")]),
   ("codice", "Open source", "Codice pubblico, licenza GPL-3.0.", [
     ("Il codice", ("link", CODICE, "È su GitHub, con le prove automatiche e le formule di ogni effetto.")),
     ("La licenza", "GPL-3.0 o successiva: puoi usarlo, studiarlo, cambiarlo e ridistribuirlo con la stessa licenza."),
@@ -112,7 +112,7 @@ T = {
     ("It has no ears", "The automatic mix follows measurements and rules. It is a starting point to listen to and correct."),
     ("Separated parts", "Parts taken out of a finished mix keep traces of the others. Next to the track you read how well the separation went."),
     ("Preview", "Limiter, final loudness and reference matching are heard in the rendered file only. Preview saturation can sound harsher."),
-    ("Length", "Songs up to 20 minutes."), ("Plug-ins", "No VST."), ("Language", "The interface is in Italian.")]),
+    ("Files", "Up to 4 GB each. Songs have no length limit; very long ones need more time and disk space."), ("Plug-ins", "No VST."), ("Language", "The interface is in Italian.")]),
   ("source", "Open source", "Public code, GPL-3.0 license.", [
     ("The code", ("link", CODICE, "It is on GitHub, with the automated tests and the formulas of every effect.")),
     ("The license", "GPL-3.0 or later: you may use, study, change and redistribute it under the same license."),

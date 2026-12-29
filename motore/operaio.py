@@ -264,7 +264,8 @@ def _mix_finito(versione: dict, cartella: Path, avanza: Avanza):
             rif = archivio.sorgente_file(parametri["master"]["abbina"]["riferimento_id"])
         except ErroreUtente:
             raise ErroreLavoro("il riferimento da imitare non c'è più: spegni «abbina» nel master o scegline un altro") from None
-    io_audio.spazio_libero(cartella, 3 * archivio.brano(versione["brano_id"])["durata_s"] * io_audio.FS * 8)
+    peso = archivio.brano(versione["brano_id"])["durata_s"] * io_audio.FS * 8
+    io_audio.spazio_libero(cartella, (7 if peso >= io_audio.GRANDE else 3) * peso)      # brano lungo: anche gli array stanno su disco
     dal_mixer: dict = {}
     mix = mixer.mixa(file, parametri, info=dal_mixer, avanza=fetta(avanza, 0.0, 0.6))
     audio, dal_master = master.masterizza(mix, parametri["master"], rif, avanza=fetta(avanza, 0.6, 0.95))
@@ -446,6 +447,7 @@ def esegui(lavoro: dict) -> dict:
 
 
 GENERICO = "qualcosa è andato storto durante il lavoro: il dettaglio è nel registro dell'operaio"
+DISCO_PIENO = "il disco è pieno: libera spazio (anche svuotando il cestino) e riprova"
 SENZA_MEMORIA = "la memoria non è bastata: chiudi qualche programma e riprova, o lavora su un tratto più corto"
 
 
@@ -482,7 +484,7 @@ def _spiega(e: BaseException) -> str:
         if isinstance(e, MemoryError) or "allocate memory" in str(e):       # torch solleva RuntimeError
             return SENZA_MEMORIA
         if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-            return "il disco è pieno: libera spazio (anche svuotando il cestino) e riprova"
+            return DISCO_PIENO
         e = e.__cause__ or e.__context__
     return GENERICO
 
@@ -531,7 +533,7 @@ def _in_un_processo(lavoro: dict) -> None:
         _rimetti_in_coda(lid)
     else:
         registro.error("lavoro %d %s: il processo è caduto (codice %s)", lid, lavoro["tipo"], p.returncode)
-        archivio.lavoro_chiudi(lid, "errore", errore=SENZA_MEMORIA if p.returncode == -signal.SIGKILL else GENERICO)
+        archivio.lavoro_chiudi(lid, "errore", errore={-signal.SIGKILL: SENZA_MEMORIA, -signal.SIGBUS: DISCO_PIENO}.get(p.returncode, GENERICO))
 
 
 def _batti() -> None:
