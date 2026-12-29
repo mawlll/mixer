@@ -6,7 +6,7 @@ const PEZZO = 32 * 1024 * 1024, TENTATIVI = 5;
 export class Invio extends EventTarget {
   stato = "attesa"; inviati = 0; errore = ""; id = null;       // attesa | invio | pausa | finito | errore | annullato
   definitivo = false;                                           // un errore che riprovare non aggiusta
-  #x = null; #impronta = null;
+  #x = null; #impronta = null; #giro = 0;
   constructor(progetto, file) { super(); this.progetto = progetto; this.file = file; }
   get frazione() { return this.file.size ? this.inviati / this.file.size : 0; }
 
@@ -30,11 +30,12 @@ export class Invio extends EventTarget {
   #fallito(testo, definitivo) { this.errore = testo; this.definitivo = definitivo; this.#passa("errore"); }
   async parti() {
     if (this.stato === "invio" || this.stato === "finito") return;
+    const mio = ++this.#giro;             // pausa e ripresa durante un'attesa: il giro di prima si ferma, non vanno in due
     this.#passa("invio");
     if (!this.file.size) { this.#fallito("il file è vuoto", true); return; }
     try { if (!this.#impronta) await this.#riconosci(); } catch { this.#fallito("il file non si legge: è stato spostato o cambiato, sceglilo di nuovo", true); return; }
     let falliti = 0, da = null;
-    while (this.stato === "invio") {
+    while (this.stato === "invio" && mio === this.#giro) {
       try {
         // corpo vuoto con offset 0 = «a che punto siamo?»
         const r = await this.#manda(da === null ? new Blob([]) : this.file.slice(da, da + PEZZO), da ?? 0);
@@ -62,8 +63,11 @@ export const inviiAperti = () => [...invii.values()].flat().some((i) => i.stato 
 export function accoda(progetto, file) {
   const lista = invii.get(progetto) ?? invii.set(progetto, []).get(progetto), nuovi = [...file].map((f) => new Invio(progetto, f));
   lista.push(...nuovi);
+  for (const i of nuovi) i.addEventListener("cambia", () => {
+    if (i.stato === "finito") lista.splice(lista.indexOf(i), 1);
+    if (i.stato !== "invio") avanti(lista);
+  });
   avanti(lista);
-  for (const i of nuovi) i.addEventListener("cambia", () => { if (i.stato !== "invio") avanti(lista); });
   return nuovi;
 }
 function avanti(lista) { if (!lista.some((i) => i.stato === "invio")) lista.find((i) => i.stato === "attesa")?.parti(); }

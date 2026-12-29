@@ -38,6 +38,7 @@ FS = 48000
 SOGLIA_FIDUCIA = 0.6            # sotto: non si applica, lo si dice
 DERIVA_MAX_PPM = 400.0          # un registratore sano sta entro 100; oltre 400 è un altro problema
 
+RICORDI_BYTE = 400 * 10 ** 6     # impronte tenute in /tmp: una da 24 ore ne pesa 346
 _PASSO = 480                    # 10 ms fra una riga di impronta e l'altra
 _RIGHE_S = FS / _PASSO
 _FINESTRA = 2048
@@ -123,8 +124,8 @@ def _matrice_bande() -> np.ndarray:
 
 
 def _impronta(fonte: _Fonte, da: float, a: float, avanza: Avanza) -> np.ndarray:
-    """L'impronta del tratto. Quella di un file intero si tiene fra i file provvisori (30 MB per due ore, le ultime
-    sei): ogni lavoro gira in un processo suo, e i brani dello stesso live la rifarebbero ogni volta da capo."""
+    """L'impronta del tratto. Quella di un file intero si tiene fra i file provvisori (30 MB per due ore, al
+    massimo RICORDI_BYTE in tutto): ogni lavoro gira in un processo suo, e i brani dello stesso live la rifarebbero ogni volta da capo."""
     if fonte.chiave is None or da > 0 or a < fonte.durata:
         return _calcola_impronta(fonte, da, a, avanza)
     cartella = Path(tempfile.gettempdir()) / "mixaggio_impronte"
@@ -137,15 +138,20 @@ def _impronta(fonte: _Fonte, da: float, a: float, avanza: Avanza) -> np.ndarray:
     except (OSError, ValueError):
         pass
     im = _calcola_impronta(fonte, da, a, avanza)
+    tmp, resta = file.with_suffix(f".{os.getpid()}.npy"), RICORDI_BYTE - im.size * 2
+    if resta < 0:
+        return im
     try:
         cartella.mkdir(exist_ok=True)
-        tmp = file.with_suffix(f".{os.getpid()}.npy")
+        # prima si fa posto e poi si scrive: /tmp è piccolo e serve anche ad altri
+        for vecchia in sorted(cartella.iterdir(), key=lambda f: -f.stat().st_mtime):
+            resta -= vecchia.stat().st_size
+            if resta < 0:
+                vecchia.unlink(missing_ok=True)
         np.save(tmp, im.astype(np.float16))
         os.replace(tmp, file)
-        for vecchia in sorted(cartella.iterdir(), key=lambda f: -f.stat().st_mtime)[6:]:
-            vecchia.unlink(missing_ok=True)
     except OSError:
-        pass                    # è solo un ricordo: senza posto si rifà il conto la prossima volta
+        tmp.unlink(missing_ok=True)         # è solo un ricordo: senza posto si rifà il conto la prossima volta
     return im
 
 

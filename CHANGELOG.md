@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org): the first number changes when old projects or settings need a manual step, the second for new features, the third for fixes.
 
+## [1.1.1] - 2026-12-29
+
+### Fixed
+- Bridge on Linux: a built-in microphone can give a full-volume burst while it powers up. The first 0.1 seconds of a recording are now silent; nothing is shifted.
+- Console: after "Dividi sinistra e destra" the two new tracks did not show up, and the next save made them play on top of the original.
+- Preview: after a failed download some tracks stayed silent until the page was reloaded; a track unmuted while loading stayed silent too.
+- Console: "Salva ed esci" now says why when saving fails; arrow keys move the listening volume; "Annulla" after resetting a channel only undoes the reset.
+- Uploads: an empty file no longer blocks the ones after it; pausing and resuming while the network is down no longer ends in an error; the same file sent from home and from the internet at once can no longer leave a hole.
+- Converter: a file just uploaded stays selected, uploads survive changing page and can be resumed, expired files are marked.
+- Record: the same error twice in a row is shown twice; a level check left open by a closed page ends by itself; an old command no longer opens the microphone when the bridge restarts.
+- Bridge: a recording finished while another is being sent is sent too; the Windows installer repairs a half-made environment.
+- The page reconnects by itself after the server restarts.
+- Song proposals and converted files no longer disappear after 500 jobs; cleaning noise from a long sample no longer runs out of memory.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

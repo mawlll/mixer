@@ -199,3 +199,22 @@ def test_applica_annulla_scarto_e_deriva():
     z = allinea.applica(x[:, None], -10 / FS, 0.0, 100)
     assert (z[:10] == 0).all() and (z[10:, 0] == x[:90]).all()
     assert (allinea.applica(x[:, None], 500.0, 3.0, 100) == 0).all()
+
+
+def test_ricordo_delle_impronte_non_riempie_il_disco(tmp_path, monkeypatch):
+    monkeypatch.setattr(allinea.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(allinea, "_calcola_impronta", lambda *a: np.ones((1000, 20), np.float32))
+    monkeypatch.setattr(allinea, "RICORDI_BYTE", 100_000)
+    fonte = lambda n: allinea._Fonte(1.0, (n,), None, None)
+    cartella = tmp_path / "mixaggio_impronte"
+    for n in range(8):
+        allinea._impronta(fonte(n), 0, 1.0, lambda *a: None)
+        assert sum(f.stat().st_size for f in cartella.iterdir()) <= 100_200
+    assert len(list(cartella.iterdir())) == 2
+
+    def pieno(f, x):
+        f.write_bytes(b"meta'")
+        raise OSError(28, "pieno")
+    monkeypatch.setattr(allinea.np, "save", pieno)
+    allinea._impronta(fonte(99), 0, 1.0, lambda *a: None)
+    assert not [f for f in cartella.iterdir() if f.read_bytes() == b"meta'"]

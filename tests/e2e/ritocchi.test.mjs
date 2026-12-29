@@ -104,3 +104,69 @@ test("lavoro in corso: a 390 px niente scorrimento laterale, e il fuoco resta do
   assert.equal(await p.evaluate(() => document.activeElement.getAttribute("aria-label")), nome);
   puliti(p); await p.context().close();
 });
+
+test("dividi stereo a banco aperto: le tracce nuove si vedono, sono mute, e il salvataggio le tiene mute", async () => {
+  const p = await pagina(b); await banco(p);
+  const prima = (await api(`/brani/${brano}`)).tracce, madre = prima.find((x) => x.canali === 2);
+  await api("/lavori", "POST", { tipo: "dividi_stereo", traccia_id: madre.id });
+  const nuove = await finche(async () => { const t = (await api(`/brani/${brano}`)).tracce.filter((x) => !prima.some((y) => y.id === x.id)); return t.length === 2 && t; }, 15000, "tracce nuove");
+  for (const t of nuove) { await p.waitForSelector(`.canale[data-chi="${t.id}"]`); assert.equal(await leggi(p, ["tracce", t.id, "mute"]), true); }
+  puliti(p); await p.context().close();
+});
+
+test("«Salva ed esci» che non riesce: dice perché e resta, poi si può riprovare", async () => {
+  const p = await pagina(b); await banco(p);
+  await metti(p, ["tracce", await p.locator(".canale").first().getAttribute("data-chi"), "gain_db"], -8);
+  await p.route("**/versioni", (r) => (r.request().method() === "POST" ? r.fulfill({ status: 507, json: { errore: "disco pieno per prova" } }) : r.continue()));
+  for (let i = 0; i < 2; i++) {
+    await p.evaluate(() => { location.hash = "#/"; }); await p.click('dialog >> text="Salva ed esci"');
+    const nome = p.locator("dialog[open] input[type=text]"); await nome.waitFor(); await nome.fill(`Prova ${i}`); await p.click("dialog[open] button[type=submit]");
+    await p.waitForSelector("text=disco pieno per prova"); await finche(() => p.evaluate(() => location.hash.startsWith("#/banco/")), 3000, "resta al banco");
+    await p.click('[aria-label="Chiudi avviso"]');
+  }
+  p.errori = p.errori.filter((x) => !x.includes("507")); puliti(p); await p.context().close();
+});
+
+test("frecce sul volume d'ascolto: cambia il volume, non il canale", async () => {
+  const p = await pagina(b); await banco(p);
+  const v = p.locator(".ascolto input[type=range]"), scelto = () => p.locator('.canale.scelto, .canale[aria-current="true"]').first().getAttribute("data-chi").catch(() => null);
+  const era = Number(await v.inputValue()), chi = await scelto();
+  await v.focus(); await p.keyboard.press("ArrowLeft");
+  assert.ok(Number(await v.inputValue()) < era); assert.equal(await scelto(), chi);
+  puliti(p); await p.context().close();
+});
+
+test("ascolto dopo uno scaricamento caduto: si richiedono tutte le tracce", async () => {
+  const p = await pagina(b); await banco(p);
+  let giu = true; const chieste = new Set();
+  await p.route("**/tracce/*/audio?*", (r) => { if (giu) return r.abort(); chieste.add(r.request().url().match(/tracce\/(\d+)/)[1]); return r.continue(); });
+  const udibili = await p.evaluate(() => Object.entries(window.__stato.radice.tracce).filter(([, t]) => !t.mute).map(([k]) => k));
+  assert.ok(udibili.length > 3, `servono almeno quattro tracce udibili, sono ${udibili.length}`);
+  await p.keyboard.press("Space"); await p.waitForSelector(".avviso.errore");
+  await p.waitForTimeout(500); giu = false; await p.keyboard.press("Space");
+  await finche(() => udibili.every((x) => chieste.has(x)), 8000, `chieste ${[...chieste]} di ${udibili}`);
+  await p.context().close();
+});
+
+test("invii: un file vuoto per primo non ferma gli altri", async () => {
+  const p = await pagina(b), pid = (await api("/progetti", "POST", { nome: "Vuoto primo" })).id;
+  await p.vai(`progetto/${pid}`);
+  await p.setInputFiles("input[type=file]", [0, 5000].map((n) => ({ name: `f${n}.wav`, mimeType: "audio/wav", buffer: Buffer.alloc(n, 1) })));
+  await finche(async () => (await api(`/progetti/${pid}/sorgenti`)).length === 1, 8000, "secondo file");
+  await p.waitForFunction(() => { const t = document.querySelector(".invii").textContent; return /il file è vuoto/.test(t) && !/f5000/.test(t); });
+  puliti(p); await p.context().close();
+});
+
+test("eventi: dopo una risposta 502 la pagina si ricollega da sola", async () => {
+  const p = await pagina(b); let rotto = 0;
+  await p.route("**/api/eventi", (r) => (++rotto <= 1 ? r.fulfill({ status: 502, body: "giù" }) : r.continue()));
+  const vecchi = (await api("/lavori")).filter((x) => x.finito < Date.now() / 1000 - 10).map((x) => x.id); assert.ok(vecchi.length, "servono lavori vecchi");
+  await p.addInitScript(() => { window.__visti = []; });
+  await p.vai("");
+  await p.evaluate(async () => { (await import("/statici/js/api.js")).lavori.addEventListener("lavoro", (e) => window.__visti.push(e.detail.id)); });
+  const nuovo = (await api("/lavori", "POST", { tipo: "automix", brano_id: brano })).id; await lavoriFiniti();           // nasce e finisce mentre la pagina è scollegata
+  await finche(() => rotto >= 2, 8000, "secondo tentativo");
+  await finche(() => p.evaluate((n) => window.__visti.includes(n), nuovo), 5000, "lavoro finito nel buco");
+  assert.deepEqual((await p.evaluate(() => window.__visti)).filter((x) => vecchi.includes(x)), [], "i lavori di prima non si ripetono");
+  await p.context().close();
+});

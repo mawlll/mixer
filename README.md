@@ -50,7 +50,7 @@ sh ponte/installa.sh                                               # Linux, Mac
 
 It needs Python 3.11, 3.12, 3.13 or 3.14 and downloads `sounddevice` from PyPI, checked by SHA-256, which contains PortAudio (on Linux install `libportaudio2` or `portaudio` from your distribution). On Windows, if the maker of your interface provides an ASIO driver it is used; otherwise the bridge opens the card through WASAPI in exclusive mode, so wrappers such as ASIO4ALL are not needed. Add `-Avvio` to start it with Windows, `-Togli` to remove it. On Linux and Mac it runs until you press Ctrl+C; `--elenco` lists the interfaces, `--togli` removes it. On a Mac allow the microphone for Terminal in System Settings, Privacy & Security, otherwise it records silence; the sample rate is the one set in Audio MIDI Setup.
 
-So far the bridge has recorded from one real built-in input on Windows (WASAPI) and from a virtual loopback device on Intel and Apple Silicon Macs, with correct level and timing. On Linux it has made one short recording from a built-in microphone, with the right length and no gaps, but the level has not been checked yet. No real ASIO interface has been tried yet. Reports are welcome.
+So far the bridge has recorded from one real built-in input on Windows (WASAPI) and from a virtual loopback device on Intel and Apple Silicon Macs, with correct level and timing. On Linux it has made short recordings from a built-in microphone, with the right length, no gaps and the same level as `arecord`. There the first tenth of a second is silent, because a microphone powering up can give a full-volume burst. No real ASIO interface has been tried yet. Reports are welcome.
 
 ## Reaching it from outside
 

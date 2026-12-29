@@ -273,7 +273,7 @@ export class Anteprima extends EventTarget {
           if (this.suona && viva) this.#parti(viva, this.ctx.currentTime + 0.02);
         } catch (e) {
           if (segnale.aborted) return;
-          this.buffer.delete(t.id); this.daCaricare--;
+          for (const x of [t, ...mancano.splice(0)]) { this.buffer.delete(x.id); this.daCaricare--; }       // anche le prenotate mai chieste, o resterebbero mute
           throw e;
         } finally { if (!segnale.aborted) this.#di("stato"); }
       }
@@ -332,6 +332,7 @@ export class Anteprima extends EventTarget {
     for (const t of this.tracce.values()) this.#parti(t, via);
     this.fine.gain.cancelScheduledValues(0); this.fine.gain.setTargetAtTime(1, this.ctx.currentTime, 0.004);
     this.#di("stato");
+    this.#prendi().catch((e) => this.#di("errore", e));             // accese mentre si caricavano le altre
   }
   ferma(inizio = false) {
     this.#giro++; this.vuole = false;

@@ -18,7 +18,10 @@ if ($Togli) {
   if (Test-Path (Join-Path $qui '.venv')) { Remove-Item (Join-Path $qui '.venv') -Recurse -Force }
   Write-Host 'Ponte tolto.'; return
 }
-if (-not (Test-Path $py)) {
+# un ambiente a meta' (interrotto, o col Python di prima ormai tolto) si rifa' da capo, come in installa.sh
+function Sano { $ErrorActionPreference = 'SilentlyContinue'; $global:LASTEXITCODE = 1; if (Test-Path $py) { & $py -m pip --version *> $null }; $global:LASTEXITCODE -eq 0 }
+if (-not (Sano)) {
+  if (Test-Path (Join-Path $qui '.venv')) { Remove-Item (Join-Path $qui '.venv') -Recurse -Force }
   $base = Trova
   if (-not $base) { throw 'Serve Python 3.11, 3.12, 3.13 o 3.14: si installa da python.org, poi rilancia.' }
   & py "-$base" -m venv (Join-Path $qui '.venv'); if ($LASTEXITCODE) { throw 'ambiente Python non creato' }

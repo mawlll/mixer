@@ -50,7 +50,9 @@ Serve Python 3.11, 3.12, 3.13 o 3.14; su Linux anche PortAudio (`libportaudio2` 
 
 Su Mac dai il permesso del microfono al Terminale (Impostazioni di Sistema, Privacy e sicurezza), altrimenti registra silenzio; la frequenza è quella scelta in Configurazione MIDI Audio.
 
-Provato finora: un ingresso integrato vero su Windows, una scheda virtuale su Mac Intel e Apple Silicon, una registrazione breve su Linux col livello ancora da controllare. Nessuna scheda ASIO vera.
+Su Linux il primo decimo di secondo è silenzio: un microfono che si accende può dare un colpo a tutto volume.
+
+Provato finora: un ingresso integrato vero su Windows, una scheda virtuale su Mac Intel e Apple Silicon, registrazioni brevi da un microfono integrato su Linux, col livello uguale a quello di `arecord`. Nessuna scheda ASIO vera.
 
 La pagina Registra dice quanto si può ancora registrare: il minore fra spazio del computer, spazio dello studio e 4 GB per file (8 ingressi a 48 kHz: 62 minuti). Oltre i 4 GB la registrazione continua ma resta sul computer. Con meno di 200 MB liberi si ferma e si salva da sola. Se il segnale ha avuto buchi, a fine presa c'è scritto dove. Dopo un aggiornamento del programma il ponte va riavviato.
 

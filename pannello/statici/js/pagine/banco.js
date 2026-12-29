@@ -368,8 +368,10 @@ export async function apri([id, versioneId]) {
   }
   function ripristina() {
     const via = viaScelto(), t = tracciaDi(scelto), pred = base(via);
-    stato.insieme("Ripristina il canale", (scrivi) => { for (const [k, v] of Object.entries(pred)) if (!["mute", "solo", "automazione"].includes(k)) scrivi([...via, k], v); });
-    avvisa(`${t?.nome ?? NOMI_BUS[scelto]}: valori di partenza`, { azione: { testo: "Annulla", fai: () => stato.annulla() } });
+    const nome = t?.nome ?? NOMI_BUS[scelto], cambiato = stato.insieme("Ripristina il canale", (scrivi) => { for (const [k, v] of Object.entries(pred)) if (!["mute", "solo", "automazione"].includes(k)) scrivi([...via, k], v); });
+    if (!cambiato) { avvisa(`${nome} è già ai valori di partenza`); return; }
+    const dopo = stato.radice;          // l'avviso resta qualche secondo: se intanto si è toccato altro, non è più quello da annullare
+    avvisa(`${nome}: valori di partenza`, { azione: { testo: "Annulla", fai: () => { if (stato.radice === dopo) stato.annulla(); else avvisa("Hai già cambiato altro: usa Annulla nella barra"); } } });
   }
   function menuTraccia(ancora, t) {
     const i = brano.tracce.indexOf(t);
@@ -483,7 +485,7 @@ export async function apri([id, versioneId]) {
       svuota(zona, versioni.slice().reverse().map((v) => h("div", { class: "lavoro" }, h("div", null, h("strong", null, nomeV(v)), h("p", { class: "dove" }, `${ORIGINI[v.origine]}${v.stile ? `, ${v.stile}` : ""}, ${data(v.creato)}${v.id === versione.id ? ", aperta adesso" : ""}`),
         v.nota && h("p", null, v.nota), v.rese.map((r) => h("p", { class: "piccolo" }, `${lavorazioni.FORMATI[r.formato] ?? r.formato}, ${peso(r.byte)}${r.misure?.lufs !== undefined ? `, ${numero(r.misure.lufs)} LUFS` : ""} `, h("a", { href: `/api/rese/${r.id}/scarica`, download: "" }, "Scarica")))),
       h("div", { class: "gruppo" }, pulsante(v.preferita ? "Preferita" : "Preferisci", conCura(async () => { await cambia(`/versioni/${v.id}`, { preferita: !v.preferita }); await mostra(); }), { icona: "stella", tipo: v.preferita ? "" : "piatto", "aria-pressed": String(v.preferita) }),
-        pulsante(`Altro per ${v.nome}`, (e) => { const t = e.currentTarget; menuDentro(t, v, mostra); }, { icona: "altro", solo: true, tipo: "piatto" })))));
+        pulsante(`Altro per ${v.nome}`, (e) => { const t = e.currentTarget; menuDentro(t, v, mostra).catch(avvisaErrore); }, { icona: "altro", solo: true, tipo: "piatto" })))));
     }
     await mostra();
     await finestra("Versioni e file", zona, undefined, { larga: true });
@@ -517,7 +519,7 @@ export async function apri([id, versioneId]) {
       else if (!scrive && k === "y") { e.preventDefault(); stato.ripeti(); }
       return;
     }
-    if (e.altKey || scrive || e.target.closest?.("select")) return;
+    if (e.altKey || scrive || e.target.closest?.("select") || (k.startsWith("arrow") && e.target.matches?.("input[type=range]"))) return;
     const t = tracciaDi(scelto), i = ordine().indexOf(scelto);
     if (k === " ") { if (e.target.closest?.("button, a")) return; alterna(); }
     else if (k === "m" && t) stato.imposta(["tracce", t.id, "mute"], !stato.leggi(["tracce", t.id, "mute"]), `${t.nome}, muto`);
@@ -540,6 +542,7 @@ export async function apri([id, versioneId]) {
   document.addEventListener("keydown", tasti);
   function annuncia(l) {
     if (l.brano_id !== id || l.stato !== "fatto") return false;
+    if (l.tipo === "dividi_stereo") { ricaricaBrano().then(() => avvisa("Sinistra e destra sono due tracce nuove, per ora mute", { tipo: "ok" })).catch(avvisaErrore); return true; }
     if (["separa", "pulisci", "sottrai"].includes(l.tipo)) { ricaricaBrano().then(() => usaNuove(l)).catch(avvisaErrore); return true; }
     if (["automix", "rendi", "esporta"].includes(l.tipo)) {
       ricaricaVersioni().catch(avvisaErrore);

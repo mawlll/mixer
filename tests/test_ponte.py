@@ -57,6 +57,19 @@ def test_linux_solo_schede_vere(p, monkeypatch):
     assert [s["nome"] for s in p.schede()] == [nomi[0]]
 
 
+def test_linux_zittisce_il_colpo_di_accensione(p, tmp_path):
+    s = {**p.schede()[0], "modo": "ALSA"}
+    f = tmp_path / "presa.wav"
+    x = p.Presa({"scheda": s["id"], "freq": 48000, "canali": [3, 7]}, [s], None, f)
+    time.sleep(0.6)
+    x.ferma()
+    i, v = campioni(f)
+    assert i.campioni == x.campioni > 9600                  # zittito, non tagliato
+    for c, y in zip((3, 7), v):
+        assert not any(y[:4800])
+        assert max(abs(a - 0.1 * c * math.sin(2 * math.pi * 100 * c * k / 48000)) for k, a in enumerate(y[4800:7000], 4800)) < 1e-5
+
+
 @pytest.mark.parametrize("scheda,canali", [(0, [3, 7]), (0, [1, 2, 3, 4, 5, 6, 7, 8]), (1, [2])])
 def test_ingressi_giusti(p, tmp_path, scheda, canali):
     x, f, livelli = presa(p, tmp_path, scheda=scheda, canali=canali)
@@ -403,3 +416,56 @@ def test_vuoti_detti_dal_driver(p, tmp_path, monkeypatch):
     monkeypatch.setattr(sd._Stato, "output_underflow", True)
     x, _, _ = presa(p, tmp_path, secondi=1)
     assert x.persi and x.buchi_mix and min(x.buchi) >= 0.4          # quelli dell'avvio non contano
+
+
+def test_presa_finita_durante_un_invio_parte_anche_lei(p, servizio):
+    from comune import archivio
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    vero, via = b.studio.manda, threading.Event()
+    b.studio.manda = lambda *a: (via.wait(10), vero(*a))
+    for nome in ("Prima", "Seconda"):
+        b.esegui({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": pid, "nome": nome})
+        time.sleep(1.1)                         # il nome del file ha i secondi
+        b.esegui({"azione": "ferma"})
+    via.set()
+    fine = time.monotonic() + 10
+    while b.invio["frazione"] < 1 and time.monotonic() < fine:
+        time.sleep(0.05)
+    assert sorted(x["nome"] for x in archivio.sorgenti(pid)) == ["Prima.wav", "Seconda.wav"] and not list(p.REGISTRAZIONI.glob("*.wav"))
+
+
+@pytest.mark.parametrize("errore", [KeyboardInterrupt, "occupata"])
+def test_apertura_interrotta_non_lascia_niente(p, tmp_path, monkeypatch, errore):
+    import sounddevice as sd
+    e = sd.PortAudioError("Device unavailable") if errore == "occupata" else errore()
+
+    vero = sd.RawInputStream.start
+
+    def rompi(self):
+        vero(self)
+        raise e
+    monkeypatch.setattr(sd.RawInputStream, "start", rompi)
+    prima = threading.active_count()
+    with pytest.raises(p.Guasto if errore == "occupata" else KeyboardInterrupt):
+        presa(p, tmp_path)
+    assert threading.active_count() == prima and not (tmp_path / "presa.wav").exists()
+
+
+def test_comando_vecchio_e_prova_dimenticata(p, servizio, monkeypatch):
+    from pannello import ponte as lato
+    prova = {"azione": "prova", "scheda": 0, "freq": 48000, "canali": [1]}
+    lato.battito({"schede": [], "fatto": 0})
+    lato.comanda(prova)
+    monkeypatch.setattr(lato, "_visto", time.monotonic() - 8)              # solo lento: il comando vale ancora
+    assert lato.battito({"schede": [], "fatto": 0})["comando"]["azione"] == "prova"
+    monkeypatch.setattr(lato, "_chiesto", time.monotonic() - 3600)
+    monkeypatch.setattr(lato, "_visto", time.monotonic() - 3600)            # spento prima di eseguirlo, riacceso un'ora dopo
+    assert lato.battito({"schede": [], "fatto": 0})["comando"] is None
+    accesa = {"schede": [], "fatto": 0, "presa": {"registra": False}}
+    lato.leggi()
+    assert lato.battito(accesa)["comando"] is None
+    monkeypatch.setattr(lato, "_letto", time.monotonic() - lato.SOLA_S - 1)
+    assert lato.battito({**accesa, "presa": {"registra": True}})["comando"] is None        # una registrazione non si ferma mai da sola
+    c = lato.battito(accesa)["comando"]
+    assert c["azione"] == "ferma" and lato.battito({"schede": [], "fatto": c["id"]})["comando"] is None
