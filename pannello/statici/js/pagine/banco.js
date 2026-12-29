@@ -1,7 +1,7 @@
 // Il Banco: canali, dettaglio del canale scelto, anteprima dal vivo, versioni.
 import { h, svuota, pulsante, finestra, conferma, chiediTesto, conCura, menu, avvisa, avvisaErrore, scelta, campo, tempo, leggiTempo, numero, valoreTesto, limita, quante, data, peso } from "../dom.js";
 import { leggi, crea, cambia, togli, schema as prendiSchema, lavori } from "../api.js";
-import { Stato } from "../stato.js";
+import { Stato, bozze, uguali } from "../stato.js";
 import { Legami, faderPosizione, faderDb } from "../comandi.js";
 import { GraficoEq, Curva, riduzione, TIPI_EQ } from "../grafici.js";
 import { Onda, RIGHELLO, tratto, testina } from "../onda.js";
@@ -11,6 +11,8 @@ import { automazioneDb } from "../audio/dinamica.js";
 import * as lavorazioni from "../lavorazioni.js";
 import { COMANDI, esegui, capisci } from "../parole.js";
 import { SCORCIATOIE } from "../scorciatoie.js";
+
+const PUNTI = 2000;     // come AUTOMAZIONE_MAX_PUNTI in comune/schema.py
 
 const NOMI_BUS = { voci: "Voci", batteria: "Batteria", strumenti: "Strumenti", master: "Master", riverbero: "Riverbero", eco: "Eco" };
 const ORIGINI = { auto: "automatica", manuale: "manuale", copia: "copia" };
@@ -22,7 +24,9 @@ export async function apri([id, versioneId]) {
   const [sc, brano0, versioni0] = await Promise.all([prendiSchema(), leggi(`/brani/${id}`), leggi(`/brani/${id}/versioni`)]);
   if (brano0.stato !== "pronto") throw new Error(brano0.stato === "errore" ? brano0.errore ?? "Il brano non è riuscito" : "Il brano è ancora in preparazione: guarda la pagina Lavori");
   let brano = brano0, versioni = versioni0;
-  const prima = versioni.find((v) => v.id === versioneId) ?? versioni.find((v) => v.preferita) ?? versioni.at(-1);
+  // senza versione nell'indirizzo si va dove ci sono cambi mai salvati, se ce ne sono
+  const conBozza = versioneId ? null : versioni.map((v) => [bozze.leggi(v.id)?.quando ?? 0, v]).filter(([q]) => q).sort((x, y) => y[0] - x[0])[0]?.[1];
+  const prima = conBozza ?? versioni.find((v) => v.id === versioneId) ?? versioni.find((v) => v.preferita) ?? versioni.at(-1);
   let versione = await leggi(`/versioni/${prima.id}`);
   const sorgenti = await leggi(`/progetti/${brano.progetto_id}/sorgenti`);
 
@@ -104,6 +108,7 @@ export async function apri([id, versioneId]) {
   function mettiPunto(t, db) {
     const p = automazione().filter((q) => Math.abs(q.t - t) > 0.005), n = { t: Math.round(t * 1000) / 1000, db: Math.round(db * 10) / 10 };
     punto = p.findIndex((q) => q.t > n.t); if (punto < 0) punto = p.length;
+    if (p.length >= PUNTI) { punto = -1; return avvisa(`al massimo ${PUNTI} punti: togline qualcuno`); }
     scriviAuto([...p.slice(0, punto), n, ...p.slice(punto)]);
   }
   function spostaPunto(p, i, t, db) {
@@ -130,7 +135,10 @@ export async function apri([id, versioneId]) {
   }
   function unisci(p, nuovi) {
     const n = [...nuovi].sort((x, y) => x.t - y.t).map((q) => ({ t: Math.round(q.t * 1000) / 1000, db: limita(q.db, -60, ALTO) })).filter((q, i, v) => !i || q.t > v[i - 1].t), lo = n[0].t, hi = n.at(-1).t;
-    return [...p.filter((q) => q.t < lo), ...n, ...p.filter((q) => q.t > hi)].slice(0, 2000);
+    const tutti = [...p.filter((q) => q.t < lo), ...n, ...p.filter((q) => q.t > hi)];
+    let v = tutti;
+    for (let tol = 0.2; v.length > PUNTI; tol *= 1.5) v = semplifica(tutti, tol);        // meno fine, mai troncata in fondo
+    return v;
   }
   function semplifica(p, tol) {
     if (p.length < 3) return p;
@@ -253,7 +261,7 @@ export async function apri([id, versioneId]) {
   }
   const curva = (via, tipo, nome) => { const c = new Curva({ leggi: () => stato.leggi(via), tipo, catena: () => audio.catenaDi(scelto), nome }); vivi.add(() => c.passo()); legami.segui(via, () => c.tela.chiedi()); daButtare.push(c); return c.el; };
   const tipoSat = (via, chi) => legami.scelta([...via, "tipo"], [["nastro", "Nastro"], ["valvola", "Valvola"], ["morbida", "Morbida"]], `${chi}, tipo di saturazione`);
-  const compressore = (via, chi) => modulo("Compressore", [...via, "compressore"], chi, "rosso", [["soglia_db"], ["rapporto"], ["attacco_ms"], ["rilascio_ms"], ["ginocchio_db"], ["trucco_db"], ["mix"]], { davanti: curva([...via, "compressore"], "compressore", "Curva del compressore"), largo: true, gr: "compressore" });
+  const compressore = (via, chi) => modulo("Compressore", [...via, "compressore"], chi, "rosso", [["soglia_db"], ["rapporto"], ["attacco_ms"], ["rilascio_ms"], ["ginocchio_db"], ["trucco_db"], ["mix"], ["ascolta_da_hz"]], { davanti: curva([...via, "compressore"], "compressore", "Curva del compressore"), largo: true, gr: "compressore" });
   const saturazione = (via, chi) => modulo("Saturazione", [...via, "saturazione"], chi, "ocra", [["drive_db"], ["mix"]], { testa: tipoSat([...via, "saturazione"], chi) });
 
   function equalizzatore(via, chi) {
@@ -421,10 +429,30 @@ export async function apri([id, versioneId]) {
       const r = await finestra("Modifiche non salvate", h("p", null, "Aprendo un'altra versione, i cambi fatti a questa si perdono."), [{ testo: "Butta i cambi", valore: "butta" }, { testo: "Resta qui", valore: null }, { testo: "Salva prima", valore: "salva", tipo: "primo" }]);
       if (!r || (r === "salva" && !(await salva()))) return;
     }
-    versione = await leggi(`/versioni/${vid}`);
-    tolteOra.clear();
+    const nuova = await leggi(`/versioni/${vid}`);
+    buttaBozza();
+    versione = nuova; tolteOra.clear();
     stato.sostituisci(versione.parametri);
     segnaIndirizzo(); mostraVersioni();
+    offriBozza().catch(avvisaErrore);
+  }
+  // la bozza salva i cambi da una caduta del browser: due secondi dopo l'ultimo. `nostra` = scritta o ripresa qui, quindi si può togliere
+  let attesaBozza = 0, nostra = false;
+  function buttaBozza() { clearTimeout(attesaBozza); if (nostra) bozze.togli(versione.id); nostra = false; }
+  function tieniBozza() {
+    clearTimeout(attesaBozza);
+    attesaBozza = setTimeout(() => { if (!stato.sporco) buttaBozza(); else { nostra = true; bozze.scrivi(versione.id, { quando: Date.now() / 1000, v: sc.v, radice: stato.radice }); } }, 2000);
+  }
+  async function offriBozza() {
+    const vid = versione.id, b = bozze.leggi(vid);
+    if (!b) return;
+    const ripresa = () => b.v === sc.v && b.radice?.tracce && { ...b.radice, tracce: Object.fromEntries(Object.entries(stato.radice.tracce).map(([k, t]) => [k, b.radice.tracce[k] ?? t])) };
+    const r = ripresa();
+    if (!r || uguali(r, stato.radice)) return bozze.togli(vid);
+    const scelta = await finestra("Cambi non salvati", h("p", null, `Il ${data(b.quando)} «${versione.nome}» aveva cambi mai salvati. Vuoi riprenderli?`), [{ testo: "Butta", valore: "butta" }, { testo: "Riprendi", valore: "riprendi", tipo: "primo" }]);
+    if (chiuso || vid !== versione.id) return;
+    if (scelta === "butta") bozze.togli(vid);
+    if (scelta === "riprendi") { nostra = true; stato.applica(ripresa(), "Riprendi i cambi non salvati"); }
   }
   function nomeNuovo() {
     const base = versione.nome.replace(/ \d+$/, ""), b = versione.origine === "auto" || /^Così com'è$/.test(base) ? "Mix" : base, usati = new Set(versioni.map((v) => v.nome));
@@ -437,7 +465,7 @@ export async function apri([id, versioneId]) {
     if (nome === undefined) nome = await chiediTesto("Salva come versione nuova", "Nome", nomeNuovo());
     if (!nome) return false;
     const foto = stato.radice, nuova = await crea(`/brani/${id}/versioni`, { nome, parametri: foto, padre_id: versione.id });
-    versione = nuova; tolteOra.clear(); stato.segnaSalvata(foto);
+    buttaBozza(); versione = nuova; tolteOra.clear(); stato.segnaSalvata(foto);
     await ricaricaVersioni(); segnaIndirizzo();
     avvisa(`Salvata «${nome}»`, { tipo: "ok" });
     return true;
@@ -505,7 +533,7 @@ export async function apri([id, versioneId]) {
   // ================================================================ collegamenti
   stato.addEventListener("cambia", ({ detail: { vecchia, nuova } }) => {
     if (vecchia !== nuova) { audio.applica(nuova, vecchia); fissi.aggiorna(); legami.aggiorna(); if (vecchia.tracce !== nuova.tracce) { zitti(); mostraAuto(); onda.chiedi(); } }
-    mostraBarra();
+    mostraBarra(); tieniBozza();
   });
   audio.addEventListener("stato", mostraAudio);
   audio.addEventListener("errore", (e) => avvisaErrore(e.detail));
@@ -523,12 +551,13 @@ export async function apri([id, versioneId]) {
     return false;
   }
 
+  let chiuso = false;
   audio.prepara(brano.tracce, stato.radice, da, a);
   costruisciCanali(); mostraVersioni(); mostraBarra(); mostraTratto();
   const el = h("div", { class: "banco" }, barra, h("div", { class: "banco-onda" }, onda.el, h("div", { class: "trasporto" }, bSuona, ora, h("span", { class: "gruppo" }, h("span", { class: "piccolo" }, "In ciclo da"), cDa, h("span", { class: "piccolo" }, "a"), cA), bDisegna, bAuto, nota,
     onda.comandi(), h("label", { class: "ascolto" }, "Ascolto", volume))), dettaglio, canali);
   mostraAudio();
-  return { titolo: brano.nome, el, annuncia, sporco: () => { stato.finisci(); return stato.sporco; }, salva: () => salva(), indirizzo: () => `banco/${id}/${versione.id}`,
-    pronta() { document.body.classList.add("con-banco"); scegli(scelto); }, stato, audio,
-    chiudi() { document.removeEventListener("keydown", tasti); cancelAnimationFrame(giro); audio.chiudi(); onda.butta(); for (const g of daButtare) g.butta(); } };
+  return { titolo: brano.nome, el, annuncia, sporco: () => { stato.finisci(); return stato.sporco; }, salva: () => salva(), butta: buttaBozza, indirizzo: () => `banco/${id}/${versione.id}`,
+    pronta() { document.body.classList.add("con-banco"); scegli(scelto); offriBozza().catch(avvisaErrore); }, stato, audio,
+    chiudi() { chiuso = true; clearTimeout(attesaBozza); document.removeEventListener("keydown", tasti); cancelAnimationFrame(giro); audio.chiudi(); onda.butta(); for (const g of daButtare) g.butta(); } };
 }

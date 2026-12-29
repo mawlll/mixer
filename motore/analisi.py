@@ -372,6 +372,13 @@ class Misuratore:
         a, b, c = self._somme[0, 0], self._somme[1, 1], self._somme[0, 1]
         return round(float(c / math.sqrt(a * b)), 3) if a > 1e-9 and b > 1e-9 else None
 
+    def sbilancio_db(self) -> float | None:
+        """Quanto il sinistro è più forte del destro; un canale muto dà oltre 30 dB, due danno None."""
+        if self.canali != 2:
+            return None
+        a, b = (float(self._somme[c, c]) / max(1, self.campioni) + 1e-12 for c in (0, 1))
+        return round(10 * math.log10(a / b), 1) if max(a, b) > 2e-12 else None
+
     def rms_db(self) -> float:
         return float(db(np.trace(self._somme) / self.canali / max(1, self.campioni)))
 
@@ -422,7 +429,7 @@ def analizza(percorso: Path, *, avanza: Avanza = muto) -> dict:
     lra = lra_da_quarti(m.energie_k)
     fuori = {"v": 1, "lufs": b["lufs"], "lra": None if lra is None else round(lra, 1), "picco_db": b["picco_db"],
              "picco_vero_db": round(float(db(m.vero ** 2)), 1), "rms_db": b["rms_db"], "cresta_db": b["cresta_db"],
-             "correlazione": b["correlazione"], "clipping": m.tagli(), "ronzio": m.ronzio(), "rumore": m.rumore(),
+             "correlazione": b["correlazione"], "sbilancio_db": m.sbilancio_db(), "clipping": m.tagli(), "ronzio": m.ronzio(), "rumore": m.rumore(),
              "dinamica": m.dinamica(), "risonanze": m.risonanze(), "spettro": b["spettro"]}
     fuori["avvisi"] = avvisi(fuori)
     avanza(1.0)
@@ -456,10 +463,16 @@ def avvisi(a: dict) -> list[dict]:
         di("info", f"Rumore di fondo a {_it(r['fondo_db'], 0)} dB, solo {_it(r['rapporto_db'], 0)} dB sotto la musica.")
     if a["picco_db"] < -24:
         di("attenzione", f"Registrata molto bassa (picco {_it(a['picco_db'], 0)} dB): alzandola sale anche il fruscio.")
+    s = a.get("sbilancio_db") or 0.0            # le analisi vecchie non ce l'hanno
+    basso = "destro" if s > 0 else "sinistro"
+    if abs(s) > 30:
+        di("grave", f"Il canale {basso} è muto o quasi: controlla cavo e ingresso.")
+    elif abs(s) > 3:                            # soglia di buon senso, non tarata su registrazioni vere
+        di("attenzione", f"Il canale {basso} è {_it(abs(s))} dB più basso dell'altro.")
     if a["correlazione"] is not None:
         if a["correlazione"] < -0.3:
             di("attenzione", "I due canali sono in controfase: in mono la musica quasi sparisce.")
-        elif a["correlazione"] > 0.995:
+        elif a["correlazione"] > 0.995 and abs(s) < 1:
             di("info", "I due canali sono uguali: è una registrazione mono.")
     if a["cresta_db"] < 9:
         di("info", f"Già molto compressa (solo {_it(a['cresta_db'], 0)} dB fra picchi e media): meglio non comprimere ancora.")

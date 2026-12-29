@@ -15,6 +15,7 @@ from comune.avanzamento import Avanza, muto
 from comune.errori import ErroreLavoro
 from comune.schema import BUS
 
+from .io_audio import vuoto
 from .effetti import (FS, Attesa, Catena, Convolutore, Eco, Lettore, Stadio, Volume, arrotonda, entra, impulso_riverbero, livello,
                       stadi_dinamica, stadi_traccia)
 
@@ -88,7 +89,7 @@ def tratta_traccia(audio: np.ndarray, p: dict, *, avanza: Avanza = muto) -> np.n
         return y
 
     t = _Traccia(leggi, p)
-    fuori = np.empty((n, 2), dtype=np.float32)
+    fuori = vuoto((n, 2))
     for i in range(0, n, BLOCCO):
         fuori[i:i + BLOCCO] = t.prossimo(min(BLOCCO, n - i))
         avanza(min(1.0, (i + BLOCCO) / n))
@@ -159,7 +160,7 @@ def _somma(lettori, attive, parametri, primo, ultimo, coda, blocco, avanza, info
             mandate[nome] = (livelli, stadio)
 
     n = ultimo - primo + coda
-    fuori = np.zeros((n, 2), dtype=np.float32)
+    fuori = vuoto((n, 2))
     pos, fine = partenza - lat, ultimo + coda       # pos = posizione nel brano del prossimo campione in uscita
     totale = fine - pos
     avanza(0.0, "mixo le tracce")
@@ -199,9 +200,9 @@ def _accorcia(x: np.ndarray, brano: int) -> np.ndarray:
     """Tiene la coda finché supera -60 dBFS (più un soffio) e la sfuma, così non finisce con uno scalino."""
     forti = np.flatnonzero(np.abs(x[brano:]).max(axis=1) > 1e-3)
     if not len(forti):
-        return x[:brano].copy()
+        return x[:brano]
     resta = min(len(x) - brano, int(forti[-1]) + 1 + FS // 20)
-    x = x[:brano + resta].copy()
+    x = x[:brano + resta]
     # coda già spenta: 50 ms; coda interrotta dal limite di 3 s: un secondo
     sfuma = min(resta, FS // 20 if resta < CODA_MAX else FS)
     x[-sfuma:] *= (0.5 + 0.5 * np.cos(math.pi * np.arange(1, sfuma + 1) / sfuma)).astype(np.float32)[:, None]

@@ -133,6 +133,29 @@ def test_limiter_trasparente_e_pulito():
     assert 20 * np.log10(s.max() / fondo) < -35
 
 
+def test_limiter_bassi_profondi_a_rilascio_corto():
+    """Il guadagno non deve ondeggiare con le mezze onde di un basso, nemmeno col rilascio della resa moderna."""
+    p = p_master(lufs=-5.0)
+    p["limiter"]["rilascio_ms"] = 80.0
+    for hz, intero in ((41, False), (60, False), (80, False), (41, True)):
+        y, rid = (m.masterizza(seno(hz, 3, 0.3), p)[0], None) if intero else m.limiter(seno(hz, 3, 1.78), -1.0, 80.0)
+        s = np.abs(np.fft.rfft(y[FS:2 * FS, 0] * np.blackman(FS)))
+        fondo = s[hz - 5:hz + 6].max()
+        s[hz - 10:hz + 11] = 0
+        assert 20 * np.log10(s.max() / fondo) < -55, (hz, intero)
+        assert (intero or rid == pytest.approx(6.1, abs=0.4)) and m.misura(y)["picco_vero_db"] <= -0.995
+    # un basso vero ha armoniche pari: supera il tetto da una parte sola, una volta per periodo
+    k = 2 * np.pi * 41 * np.arange(3 * FS) / FS
+    y, _ = m.limiter(np.repeat((1.5 * np.cos(k) + 0.3 * np.cos(2 * k))[:, None], 2, 1).astype(np.float32), -1.0, 80.0)
+    s = np.abs(np.fft.rfft(y[FS:2 * FS, 0] * np.blackman(FS)))
+    fondo = s[36:47].max()
+    s[31:93] = 0
+    assert 20 * np.log10(s.max() / fondo) < -80
+    p["lufs"] = -9.0
+    d = m.misura(m.masterizza(musica(10.0, 4, 0.1) + seno(41, 10, 0.3), p)[0])
+    assert d["lufs"] == pytest.approx(-9, abs=0.1) and d["picco_vero_db"] <= -0.995
+
+
 # ------------------------------------------------------------------------------ masterizza
 def p_master(**k):
     return predefiniti({})["master"] | k

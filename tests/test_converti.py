@@ -7,6 +7,7 @@ import soundfile as sf
 
 from comune import archivio, percorsi
 from comune.errori import Conflitto, ErroreLavoro, NonTrovato
+from motore import analisi, master
 from motore import converti as C
 from motore import io_audio as io
 
@@ -85,10 +86,17 @@ def test_mono_stereo_e_limiti(tmp_path):
         C.dividi(tmp_path / "m.wav", tmp_path, "separati")
 
 
-def test_volume_uniforme():
-    assert C.volume_pari({"lufs": -23.0, "picco_vero_db": -12.0}) == 7.0
-    assert C.volume_pari({"lufs": -23.0, "picco_vero_db": -3.0}) == 1.5       # il picco comanda
-    assert C.volume_pari({"lufs": -8.0, "picco_vero_db": 0.0}) == -8.0 and C.volume_pari({"lufs": None}) == 0.0
+def test_volume_uniforme(tmp_path):
+    assert C.volume_pari({"lufs": -23.0, "picco_vero_db": -12.0}, 2) == 7.0
+    assert C.volume_pari({"lufs": -23.0, "picco_vero_db": -3.0}, 2) == 1.5       # il picco comanda
+    assert C.volume_pari({"lufs": -8.0, "picco_vero_db": 0.0}, 2) == -8.0 and C.volume_pari({"lufs": None}, 1) == 0.0
+    assert C.volume_pari({"lufs": -23.0, "picco_vero_db": -12.0}, 1) == 3.99      # un canale si sente da due casse
+    # misurato sul file finito: mono verso stereo a -16, rimasto mono a -19 su un canale
+    io.scrivi(tmp_path / "m.wav", toni(1, 8, ampiezza=0.1).astype(np.float32))
+    a = analisi.analizza(tmp_path / "m.wav")
+    for canali, atteso in (("stereo", -16), ("come_sono", -19.01)):
+        f, _ = C.converti(tmp_path / "m.wav", tmp_path, "a", {**BASE, "formato": "wav24", "canali": canali, "volume": True}, a)
+        assert master.lufs(sf.read(f, always_2d=True)[0]) == pytest.approx(atteso, abs=0.1)
 
 
 def test_dall_archivio(studio):

@@ -5,6 +5,7 @@
 name: mixaggio
 
 x-indurito: &indurito
+  platform: linux/amd64           # sui processori ARM Docker deve emularlo
   read_only: true
   init: true
   security_opt:

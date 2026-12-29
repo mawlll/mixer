@@ -1,14 +1,15 @@
-"""Colloquio col ponte delle schede audio (ponte/ponte.py, gira su Windows). Tutto in memoria: il pannello è un processo solo.
+"""Colloquio col ponte delle schede audio (ponte/ponte.py, gira fuori dai contenitori). Tutto in memoria: il pannello è un processo solo.
 
 Il ponte chiede ogni frazione di secondo e porta il suo stato; la pagina Registra lascia un comando alla volta.
 Dal cancello di internet non passa niente: accendere un microfono da lontano non deve essere possibile."""
+import shutil
 import threading
 import time
 
-from comune import archivio
+from comune import archivio, percorsi
 from comune.errori import Conflitto, ErroreSchema, ErroreUtente
 
-from . import accesso
+from . import accesso, caricamenti
 
 VIVO_S = 6
 _serratura = threading.Lock()
@@ -42,8 +43,12 @@ def battito(dati: dict) -> dict:
 def leggi() -> dict:
     if accesso.DA_INTERNET:
         return {"casa": False, "vivo": False}
+    try:
+        libero = max(0, shutil.disk_usage(percorsi.AUDIO).free - caricamenti.MARGINE)      # quanto può ancora ricevere
+    except OSError:
+        libero = None
     with _serratura:
-        return {"casa": True, "vivo": _vivo(), "in_attesa": _comando and _comando["azione"], **({"stato": _stato} if _vivo() else {})}
+        return {"casa": True, "vivo": _vivo(), "libero_studio": libero, "in_attesa": _comando and _comando["azione"], **({"stato": _stato} if _vivo() else {})}
 
 
 def _intero(v, nome: str, da: int, a: int) -> int:

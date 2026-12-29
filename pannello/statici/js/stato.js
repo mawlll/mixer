@@ -19,6 +19,20 @@ export function uguali(a, b) {
   return k.length === Object.keys(b).length && k.every((x) => Object.hasOwn(b, x) && uguali(a[x], b[x]));
 }
 
+// Bozze: i cambi non salvati, una per versione, nella memoria del browser. Restano le ultime 5; se la memoria è chiusa o piena si va avanti senza.
+const BOZZE = 5, SEGNO = "bozza.";
+export const bozze = {
+  leggi(id) { try { return JSON.parse(localStorage.getItem(SEGNO + id)); } catch { return null; } },
+  togli(id) { try { localStorage.removeItem(SEGNO + id); } catch { /* memoria chiusa */ } },
+  scrivi(id, bozza) {
+    try {
+      const altre = Object.keys(localStorage).filter((k) => k.startsWith(SEGNO)).map((k) => k.slice(SEGNO.length)).filter((k) => k !== String(id));
+      altre.sort((x, y) => (this.leggi(y)?.quando ?? 0) - (this.leggi(x)?.quando ?? 0)).slice(BOZZE - 1).forEach((k) => this.togli(k));
+      localStorage.setItem(SEGNO + id, JSON.stringify(bozza));
+    } catch { /* memoria chiusa o piena */ }
+  },
+};
+
 export class Stato extends EventTarget {
   #passato = []; #futuro = []; #gesto = null; #ultimo = null;
   constructor(radice) { super(); this.radice = this.salvata = radice; }

@@ -174,6 +174,20 @@ def test_ritaglia_e_allinea(live):
     assert z["fiducia"] >= 0.8 and abs(z["scarto_s"]) < 0.0003
 
 
+@pytest.mark.parametrize("segno", [-1, 1])
+def test_ritaglia_avvisa_onda_rovesciata(live, segno):
+    """Stesso suono col segno opposto: si avvisa e basta, l'audio resta com'è."""
+    cartella, sorgenti = live
+    x = io_audio.leggi(sorgenti[1]["percorso"])[:, :1]
+    for s, f in ((3, np.concatenate([zitto(4)[:, None], segno * 0.3 * x])), (2, segno * io_audio.leggi(sorgenti[2]["percorso"]))):
+        io_audio.scrivi(sorgenti[s]["percorso"], f)
+    nuove, _, al = brani.ritaglia([{"sorgente_id": i, "da": 20.0, "a": 60.0, "ruolo": "altro"} for i in (1, 3, 2)], sorgenti, cartella / "uscita")
+    for v in al["voci"]:
+        assert v["applicato"] and v["polarita"] == segno and ("Inverti fase" in v["testo"]) == (segno < 0), v
+    a, b = (io_audio.leggi(t["file"])[FS:-FS, 0] for t in nuove[:2])
+    assert np.sign(np.dot(a, b)) == segno
+
+
 def test_ritaglia_senza_allineare(live):
     """Multitraccia dello stesso registratore: tempi com'erano, le più corte finiscono in silenzio."""
     cartella, sorgenti = live

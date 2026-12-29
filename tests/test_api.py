@@ -1,16 +1,18 @@
 """Il pannello visto da fuori: ogni rotta, caricamenti con ripresa, Range, eventi in diretta."""
 import http.client
 import json
+import re
 import socket
 import struct
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import uvicorn
 from starlette.testclient import TestClient
 
-from comune import archivio, onda, percorsi, schema
+from comune import VERSIONE_PROGRAMMA, archivio, onda, percorsi, schema
 from pannello import caricamenti, eventi
 from pannello.app import app
 
@@ -444,7 +446,8 @@ def test_lavori(c, brano_pronto):
 
 def test_schema_spazio_salute(c):
     assert c.get("/api/schema").json() == json.loads(json.dumps(schema.esporta()))
-    assert c.get("/api/spazio").json()["disco"]["libero"] > 0
+    s = c.get("/api/spazio").json()
+    assert s["disco"]["libero"] > 0 and s["versione"] == VERSIONE_PROGRAMMA
     assert c.get("/api/salute").json() == {"ok": True, "operaio_vivo": False}
     archivio.battito("operaio")
     assert c.get("/__salute").json() == {"ok": True, "operaio_vivo": True}
@@ -567,3 +570,8 @@ def test_risposta_persa_non_fa_una_sorgente_doppia(c, p):
         assert r.status_code == 201 and r.json()["sorgente"]["id"] == sid
     assert len(archivio.sorgenti(p)) == 1
     assert c.get("/api/caricamenti").json() == []
+
+
+def test_versione_e_changelog_insieme():
+    testo = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text("utf-8")
+    assert re.search(r"^## \[(.+?)\] - \d{4}-\d\d-\d\d$", testo, re.M)[1] == VERSIONE_PROGRAMMA

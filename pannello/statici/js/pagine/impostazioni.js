@@ -6,7 +6,7 @@ const MISURE = { volume_db: "Volume", bassi_db: "Bassi", medi_db: "Medi", alti_d
 const TIPI = { progetto: "Progetto", sorgente: "Registrazione", brano: "Brano", traccia: "Traccia", versione: "Versione", resa: "File prodotto" };
 
 export async function apri() {
-  const sc = await schema(), zone = { gusto: h("div", { class: "dentro" }), spazio: h("div", { class: "dentro" }), cestino: h("div", { class: "dentro" }), accesso: h("div", { class: "dentro" }) }, azG = h("div", { class: "azioni" }), azC = h("div", { class: "azioni" });
+  const sc = await schema(), zone = { gusto: h("div", { class: "dentro" }), spazio: h("div", { class: "dentro" }), cestino: h("div", { class: "dentro" }), accesso: h("div", { class: "dentro" }) }, versione = h("p", { class: "piccolo" }), azG = h("div", { class: "azioni" }), azC = h("div", { class: "azioni" });
   async function gusto() {
     const g = Object.entries(await leggi("/gusto")).flatMap(([r, m]) => Object.entries(m).map(([k, v]) => [r, k, v]));
     svuota(azG, g.length > 0 && pulsante("Dimentica tutto", conCura(async () => { if (await conferma("Dimentica il gusto", "Il mix automatico torna alle sue regole di partenza. Le versioni salvate restano.", "Dimentica", "pericolo")) { await togli("/gusto"); await gusto(); avvisa("Gusto azzerato"); } })));
@@ -16,6 +16,7 @@ export async function apri() {
   }
   async function spazio() {
     const [s, p, invii] = await Promise.all([leggi("/spazio"), leggi("/progetti"), leggi("/caricamenti")]), usato = s.disco.totale - s.disco.libero;
+    versione.textContent = `Mixer ${s.versione}`;
     const nostri = Object.values(s.progetti).reduce((a, x) => a + x, 0) + s.cestino + s.caricamenti + s.lavori + s.convertiti, voce = (n, v) => h("div", null, h("dt", null, n), h("dd", null, v));
     svuota(zone.spazio, h("div", { class: "spazio-disco", role: "img", "aria-label": `Disco: ${peso(s.disco.libero)} liberi su ${peso(s.disco.totale)}` }, h("span", { stile: { "--p": Math.max(0, usato - nostri) / s.disco.totale, background: "var(--testo3)" } }), h("span", { stile: { "--p": nostri / s.disco.totale, background: "var(--accento)" } })),
       h("dl", { class: "dati" }, voce("Liberi", peso(s.disco.libero)), voce("Studio, in verde", peso(nostri)), voce("Cestino", peso(s.cestino)), voce("Invii a metà", peso(s.caricamenti)), voce("Lavori in corso", peso(s.lavori)), voce("File convertiti", peso(s.convertiti))),
@@ -44,5 +45,5 @@ export async function apri() {
   await Promise.all([gusto(), spazio(), cestino(), accesso()]);
   const sezione = (t, z, az) => h("section", { class: "sezione" }, h("header", null, h("h2", null, t), az), z);
   return { titolo: "Impostazioni", el: h("div", { class: "pagina" }, h("div", { class: "capo" }, h("div", { class: "titoli" }, h("h1", null, "Impostazioni"))), sezione("Accesso da internet", zone.accesso), sezione("Il mio gusto", zone.gusto, azG), sezione("Spazio", zone.spazio), sezione("Cestino", zone.cestino, azC),
-    sezione("Scorciatoie del Banco", h("div", { class: "dentro" }, h("ul", { class: "scorciatoie" }, SCORCIATOIE.map(([k, t]) => h("li", null, h("kbd", null, k), h("span", null, t))))))) };
+    sezione("Scorciatoie del Banco", h("div", { class: "dentro" }, h("ul", { class: "scorciatoie" }, SCORCIATOIE.map(([k, t]) => h("li", null, h("kbd", null, k), h("span", null, t)))))), versione) };
 }

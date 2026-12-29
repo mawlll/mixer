@@ -1,0 +1,92 @@
+# Prove su macchine pulite di GitHub: studio su Linux con Docker e con Podman (su Mac Intel a mano), ponte su Linux e Mac.
+name: prove
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["sito/**", "**.md"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    strategy:
+      fail-fast: false
+      matrix:
+        # il Mac costruisce in più di mezz'ora: solo a mano (Actions, prove, Run workflow)
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch'
+          && '[{"nome":"Mac Intel con Docker","macchina":"macos-26-intel","compose":"docker compose","motore":"docker"}]'
+          || '[{"nome":"Linux con Docker","macchina":"ubuntu-24.04","compose":"docker compose","motore":"docker"},{"nome":"Linux con Podman","macchina":"ubuntu-26.04","compose":"podman-compose","motore":"podman"}]') }}
+    name: studio, ${{ matrix.nome }}
+    runs-on: ${{ matrix.macchina }}
+    timeout-minutes: 180
+    env:
+      COMPOSE: ${{ matrix.compose }}
+      BUILDAH_FORMAT: docker          # senza, Podman lascia fuori il controllo di salute
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - if: matrix.motore == 'podman'
+        run: pipx install podman-compose==1.6.0 && podman --version && podman-compose --version
+      # sui Mac con processore Apple le macchine di GitHub non possono accendere Docker: qui si prova solo Intel
+      - if: runner.os == 'macOS'
+        uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833  # v5.8.0
+        env: {LIMA_START_ARGS: --cpus 4 --memory 10}
+      - if: runner.os == 'macOS'
+        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a  # v2.4.0
+      - if: runner.os == 'macOS'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with: {driver: docker}
+      - name: Costruisci
+        run: $COMPOSE build
+      - name: Accendi
+        run: |
+          python3 tests/studio_vero.py genera
+          $COMPOSE up -d
+          for i in $(seq 90); do curl -sf http://127.0.0.1:28484/api/salute | grep -q '"operaio_vivo": *true' && break; sleep 2; done
+          curl -sf http://127.0.0.1:28484/api/salute
+      - name: Giro intero
+        run: python3 tests/studio_vero.py
+      - name: Prove Python
+        if: matrix.motore == 'docker' && runner.os == 'Linux'
+        run: |
+          cd tests && P=$(for n in archivio schema api fuori sicurezza ponte; do echo tests/test_$n.py; done) && O=$(ls test_*.py | sed 's#^#tests/#' | grep -vxF "$P") && cd ..
+          prova() { docker build -q --target prove -f $1/Dockerfile -t mixaggio_$2:prove . && shift && n=$1 && shift && docker run --rm --network none --tmpfs /tmp -v "$PWD:/app:ro" mixaggio_$n:prove python -m pytest -q -p no:cacheprovider "$@"; }
+          prova pannello pannello $P
+          prova motore operaio $O
+      - if: failure()
+        run: ${{ matrix.motore }} ps -a; ${{ matrix.motore }} logs mixaggio_pannello --tail 40; ${{ matrix.motore }} logs mixaggio_operaio --tail 40
+
+  ponte:
+    strategy:
+      fail-fast: false
+      matrix:
+        macchina: [ubuntu-24.04, macos-15, macos-15-intel]
+    name: ponte, ${{ matrix.macchina }}
+    runs-on: ${{ matrix.macchina }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with: {python-version: "3.13"}
+      # il kernel delle macchine Linux di GitHub non ha snd-aloop: lì niente registrazione vera
+      - name: PortAudio (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq libportaudio2
+      - name: Scheda ad anello (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
+          sleep 5
+      - name: Installa il ponte
+        run: sh ponte/installa.sh --elenco
+      - name: Prove del ponte
+        run: |
+          python -m venv /tmp/v && /tmp/v/bin/pip install -q --require-hashes --only-binary :all: --no-deps -r requirements-pannello.txt && /tmp/v/bin/pip install -q --require-hashes --only-binary :all: --no-deps -r requirements-prove.txt
+          /tmp/v/bin/python -m pytest -q -p no:cacheprovider tests/test_ponte.py
+      - name: Registra davvero dalla scheda ad anello
+        if: runner.os == 'macOS'
+        run: n=0; for i in 1 2 3 4 5; do ponte/.venv/bin/python tests/scheda_vera.py BlackHole && n=$((n+1)); done; echo "riuscite $n su 5"; [ $n -ge 4 ]       # una macchina virtuale può inciampare una volta

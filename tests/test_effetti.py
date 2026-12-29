@@ -299,3 +299,33 @@ def test_spento_e_identico():
     assert e.eq(x, []) is x and e.gate(x, p["gate"]) is x and e.compressore(x, p["compressore"])[0] is x
     assert e.deesser(x, p["deesser"]) is x and e.saturazione(x, p["saturazione"]) is x and e.filtro(x, p["hpf"], "passa_alto") is x
     assert e.volume(x, 0.0, []) is x and predefiniti({})["master"]["mono_sotto_hz"] == 0 and e.mono_sotto(x, 0.0) is x
+
+
+def cassa_e_tono():
+    """Cassa finta a 60 Hz ogni mezzo secondo più un tono a 1 kHz."""
+    i = np.arange(2 * FS)
+    t = (i % (FS // 2)) / FS
+    return (0.7 * np.sin(2 * np.pi * 60 * t) * np.exp(-t / 0.08) + 0.15 * np.sin(2 * np.pi * 1000 * i / FS))[:, None]
+
+
+COLLA = COMP | {"rapporto": 2.5, "attacco_ms": 15.0, "rilascio_ms": 120.0, "ginocchio_db": 9.0}
+
+
+def test_compressore_ascolta_da():
+    x = cassa_e_tono()
+    vecchio = e.Compressore(COLLA).elabora(x.copy())
+    assert np.array_equal(vecchio, e.Compressore(COLLA | {"ascolta_da_hz": 0.0}).elabora(x.copy()))       # spento o mancante: gli stessi campioni
+    p = COLLA | {"ascolta_da_hz": 100.0}
+    s = e.Compressore(p)
+    y = np.concatenate([s.elabora(np.array(x[k:k + 128], order="C")) for k in range(0, len(x), 128)])
+    assert np.array_equal(y, e.Compressore(p).elabora(x.copy()))
+    filtro = genera.Filtro("passa_alto", 100.0)             # il riferimento in Python semplice: riduzione calcolata sulla copia filtrata
+    sente = [filtro(float(v)) for v in x[:4800, 0]]
+    ridotto = genera.compressore([sente], COLLA)[0]
+    guadagni = np.array([b / a if a else 1.0 for a, b in zip(sente, ridotto)])
+    assert np.abs(y[:4800, 0] - x[:4800, 0] * guadagni).max() < 1e-9
+    onda = [np.ptp((db(z[FS:, 0]) - db(x[FS:, 0]))[np.abs(x[FS:, 0]) > 1e-3]) for z in (vecchio, y)]
+    assert onda[0] > 4 and onda[1] < 0.5 * onda[0], onda    # il tono non pompa più con la cassa
+    for k, v in ((1000, 0.32615716787897703), (24500, -0.2746249486071698), (50123, -0.12605059094594556),
+                 (95999, -0.016221280211649904)):      # gli stessi numeri di tests/e2e/vettori.test.mjs
+        assert y[k, 0] == pytest.approx(v, abs=1e-9)

@@ -161,6 +161,28 @@ def test_rumore_voce(tmp_path):
     assert db(z) < db(r) - 12 and not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("n", [6 * FS, 6 * FS + 479])
+def test_rumore_voce_fine_non_muta(tmp_path, n):
+    """Il programma tace 30 ms prima se in coda trova zeri, e butta l'ultimo blocco incompleto di 480: la fine deve arrivare lo stesso."""
+    v = voce(7)[:n] + (np.random.default_rng(7).standard_normal((n, 1)) * 0.02).astype(np.float32)
+    y, _ = pulizia.rumore_voce(v, 1, tmp_path)
+    assert y.shape == v.shape and all(abs(db(y[-k:][:240]) - db(v[-k:][:240])) < 3 for k in range(240, 1921, 240))
+    a, b = v[:, 0], y[:, 0]
+    x = np.fft.irfft(np.fft.rfft(b, 2 * len(a)) * np.conj(np.fft.rfft(a, 2 * len(a))))
+    assert x.argmax() == 0
+
+
+def test_rumore_voce_prima_di_una_pausa(tmp_path):
+    """Anche prima di una pausa in mezzo, o di zeri in coda, la voce arriva fino alla fine; la pausa resta pausa."""
+    v = voce(8) + (np.random.default_rng(7).standard_normal((8 * FS, 1)) * 0.02).astype(np.float32)
+    v[3 * FS + 77:4 * FS] = 0
+    v[7 * FS + 200:] = 0
+    y, _ = pulizia.rumore_voce(v, 1, tmp_path)
+    for fine in (3 * FS + 77, 7 * FS + 200):
+        assert all(abs(db(y[fine - k:fine - k + 240]) - db(v[fine - k:fine - k + 240])) < 3 for k in range(240, 1921, 240))
+    assert not y[3 * FS + 960:4 * FS - 960].any() and not y[7 * FS + 960:].any()
+
+
 # ------------------------------------------------------------------------------ tutto insieme
 def test_pulisci_intero(tmp_path):
     p = schema.valida_lavoro("pulisci", {"traccia_id": 1, "declip": True, "clic": True, "ronzio": {"attivo": True}, "rumore": {"attivo": True}})
@@ -184,3 +206,20 @@ def test_pulisci_intero(tmp_path):
     p["rumore"]["profilo_da"], p["rumore"]["profilo_a"] = 100.0, 101.0
     with pytest.raises(ErroreLavoro, match="tratto di solo rumore"):
         pulizia.pulisci(tmp_path / "x.wav", tmp_path / "w.wav", p)
+
+
+# ------------------------------------------------------------------------------ brani lunghi
+def test_a_tratti_senza_giunte(monkeypatch):
+    """Il brano lungo si pulisce a tratti: dove non c'è niente da togliere esce identico, e un difetto si toglie come da intero."""
+    monkeypatch.setattr(pulizia, "_TRATTO", 6 * FS)
+    monkeypatch.setattr(pulizia, "_BORDO", 2 * FS)
+    x = 0.5 * (strumenti(25) + voce(25))
+    y, passo = pulizia._a_tratti(lambda z, a: (z, {"cosa": "x", "testo": "niente", "valore": 0}), x, lambda *_: None)
+    assert len(y) == len(x) and np.abs(y - x).max() < 1e-6 and passo["testo"] == "niente"
+    visti = []
+    y, passo = pulizia._a_tratti(lambda z, a: (z * 0.5, {"cosa": "x", "testo": "tolto", "valore": len(visti) or visti.append(1) or 0}),
+                                 x, lambda f, *_: visti.append(f))
+    assert np.abs(y - x / 2).max() < 1e-6 and "Brano lungo" in passo["testo"]
+    ronzio = (0.02 * np.sin(2 * np.pi * 50 * np.arange(len(x)) / FS)).astype(np.float32)[:, None]
+    y, _ = pulizia._a_tratti(lambda z, a: pulizia.togli_ronzio(z, 50, 4, avanza=a), x + ronzio, lambda *_: None)
+    assert db((y - x)[2 * FS:-2 * FS]) < db(np.repeat(ronzio, 2, 1)) - 6

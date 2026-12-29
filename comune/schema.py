@@ -18,7 +18,7 @@ from .errori import ErroreSchema
 
 VERSIONE = 1
 FREQ_LAVORO = 48000              # Hz: ogni traccia, bus e resa
-DURATA_MAX_BRANO_S = 1200.0      # 20 minuti
+DURATA_MAX_BRANO_S = 86400.0     # 24 ore: solo un argine ai numeri assurdi, non un limite d'uso
 ANTEPRIMA_MAX_S = 120.0
 TRACCE_MAX = 64
 AUTOMAZIONE_MAX_PUNTI = 2000
@@ -88,7 +88,8 @@ def _compressore() -> dict:
     return _o("Compressore", attivo=_b("Attivo"), soglia_db=_n("Soglia", -60, 0, -18, "dB"),
               rapporto=_n("Rapporto", 1, 20, 2, ":1"), attacco_ms=_n("Attacco", 0.1, 200, 20, "ms", 0.1, "log"),
               rilascio_ms=_n("Rilascio", 5, 2000, 150, "ms", 1, "log"), ginocchio_db=_n("Ginocchio", 0, 24, 6, "dB"),
-              trucco_db=_n("Recupero", -12, 24, 0, "dB"), mix=_n("Miscela", 0, 1, 1, "", 0.01))
+              trucco_db=_n("Recupero", -12, 24, 0, "dB"), mix=_n("Miscela", 0, 1, 1, "", 0.01),
+              ascolta_da_hz=_n("Ascolta da", 0, 500, 0, "Hz", 1))      # solo il rivelatore; 0 = spento
 
 
 def _saturazione() -> dict:
@@ -407,7 +408,7 @@ def valida_lavoro(tipo: str, dati: Any) -> dict:
     if tipo == "crea_brano":
         for i, r in enumerate(p["ritagli"]):
             if r["a"] is not None and not 1 <= r["a"] - r["da"] <= DURATA_MAX_BRANO_S:
-                val.sbaglia(f"ritagli[{i}].a", "un brano dura da 1 secondo a 20 minuti")
+                val.sbaglia(f"ritagli[{i}].a", "un brano dura da 1 secondo a 24 ore")
     if tipo == "pulisci":
         r = p["rumore"]
         if not (p["declip"] or p["clic"] or p["ronzio"]["attivo"] or r["attivo"]):

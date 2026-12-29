@@ -180,6 +180,21 @@ def test_casi_vuoti(tmp_path):
     assert c["correlazione"] == -1.0 and any("controfase" in v["testo"] for v in c["avvisi"])
 
 
+def test_sbilancio(tmp_path):
+    """Un canale più basso o muto si dice; due canali uguali di forma ma non di volume non sono «una registrazione mono»."""
+    x = musica(8, 12)
+    for g, livello, testo in ((1.0, "info", "è una registrazione mono"), (0.5, "attenzione", "destro è 6,0 dB più basso"),
+                              (2.0, "attenzione", "sinistro è 6,0 dB più basso"), (0.0, "grave", "destro è muto")):
+        a = misura(tmp_path, np.stack([x, g * x], 1))
+        v = [q for q in a["avvisi"] if "canal" in q["testo"]]
+        assert len(v) == 1 and v[0]["livello"] == livello and testo in v[0]["testo"], (g, v)
+        assert a["sbilancio_db"] == pytest.approx(-20 * np.log10(g), abs=0.1) if g else a["sbilancio_db"] > 30
+    assert misura(tmp_path, x)["sbilancio_db"] is None
+    assert misura(tmp_path, np.zeros((FS, 2), np.float32))["sbilancio_db"] is None
+    del a["sbilancio_db"]                   # analisi fatte prima che il campo ci fosse
+    assert isinstance(analisi.avvisi(a), list)
+
+
 def test_avanza_e_json(tmp_path):
     import json
     io_audio.scrivi(tmp_path / "x.wav", musica(65)[:, None])

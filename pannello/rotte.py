@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from comune import archivio, gusto, onda, percorsi, schema
+from comune import VERSIONE_PROGRAMMA, archivio, gusto, onda, percorsi, schema
 from comune.errori import ErroreSchema, ErroreUtente, NonTrovato
 
 from . import accesso, caricamenti, eventi, ponte
@@ -436,7 +436,7 @@ def ponte_battito(r, corpo):
 
 @rotta("GET", "/spazio")
 def spazio(r):
-    return percorsi.spazio()
+    return {**percorsi.spazio(), "versione": VERSIONE_PROGRAMMA}
 
 
 @rotta("GET", "/salute")

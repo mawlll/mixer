@@ -3,6 +3,7 @@
 ffmpeg e ffprobe ricevono gli argomenti in elenco, aprono solo file (mai indirizzi di rete) e hanno un tempo
 massimo. Ogni file nasce con un nome provvisorio e prende il suo solo quando è completo.
 """
+import ctypes
 import errno
 import json
 import math
@@ -205,6 +206,57 @@ def troncato(ingresso: Path, info: dict, letti_s: float) -> float | None:
     return manca if manca > max(0.5, 0.005 * letti_s) else None
 
 
+# ------------------------------------------------------------------------------ brani lunghi
+GRANDE = 400_000_000            # byte: da qui in su (17 minuti stereo) un array sta su disco e non in memoria
+
+
+def vuoto(forma: tuple[int, ...] | int, tipo=np.float32) -> np.ndarray:
+    """Array di zeri. Se è grande sta in un file d'appoggio senza nome accanto ai lavori: il sistema tiene in memoria solo
+    i pezzi in uso, così un concerto intero non riempie la memoria. Il file sparisce da sé quando l'array non serve più."""
+    forma = (forma,) if isinstance(forma, (int, np.integer)) else tuple(forma)
+    byte = math.prod(forma) * np.dtype(tipo).itemsize
+    if byte < GRANDE:
+        return np.zeros(forma, tipo)
+    dove = percorsi.AUDIO / "_lavori"
+    dove.mkdir(parents=True, exist_ok=True)
+    spazio_libero(dove, byte)
+    with tempfile.TemporaryFile(dir=dove) as f:
+        _riserva(f.fileno(), byte)
+        return np.asarray(np.memmap(f, tipo, "w+", shape=forma))
+
+
+def _riserva(fd: int, byte: int) -> None:
+    """Prende subito lo spazio sul disco: scoprirlo pieno mentre si scrive in un file mappato ucciderebbe il processo.
+    Dove non si può (cartelle di Windows) non serve: lì lo spazio si prende da sé quando il file si allunga."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.fallocate(fd, 0, ctypes.c_int64(0), ctypes.c_int64(byte)):
+        n = ctypes.get_errno()
+        if n not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL):
+            raise OSError(n, os.strerror(n))
+
+
+def copia(x: np.ndarray) -> np.ndarray:
+    y = vuoto(x.shape, x.dtype)
+    for i in range(0, len(x), _PEZZO):
+        y[i:i + _PEZZO] = x[i:i + _PEZZO]
+    return y
+
+
+def picco(x: np.ndarray) -> float:
+    """Massimo assoluto, senza copie grandi come il brano."""
+    return max(float(x.max()), -float(x.min())) if x.size else 0.0
+
+
+def mono(x: np.ndarray) -> np.ndarray:
+    y = vuoto(len(x))
+    for i in range(0, len(x), _PEZZO):
+        y[i:i + _PEZZO] = x[i:i + _PEZZO].mean(axis=1)
+    return y
+
+
+_PEZZO = 30 * FS
+
+
 # ------------------------------------------------------------------------------ leggere
 def _sano(x: np.ndarray) -> np.ndarray:
     """Un file float può contenere NaN o infiniti: rovinerebbero tutto quello che viene dopo."""
@@ -218,7 +270,12 @@ def leggi(percorso: Path, da: float = 0.0, a: float | None = None) -> np.ndarray
             primo = min(f.frames, max(0, round(da * f.samplerate)))
             ultimo = f.frames if a is None else min(f.frames, max(primo, round(a * f.samplerate)))
             f.seek(primo)
-            x, freq = _sano(f.read(ultimo - primo, dtype="float32", always_2d=True)), f.samplerate
+            freq, x = f.samplerate, vuoto((ultimo - primo, f.channels))
+            letti = 0
+            while letti < len(x) and (n := len(f.read(out=x[letti:letti + _PEZZO]))):
+                _sano(x[letti:letti + n])
+                letti += n
+            x = x[:letti]
     except sf.LibsndfileError as e:
         raise ErroreLavoro("un file audio non si legge") from e
     return x if freq == FS else ricampiona(x, freq, FS)
@@ -245,10 +302,12 @@ class Scrittore:
         with Scrittore(percorso, canali, "pcm24") as s: s.scrivi(blocco)
     """
 
-    def __init__(self, percorso: Path, canali: int, formato: str = "float32"):
+    def __init__(self, percorso: Path, canali: int, formato: str = "float32", attesi: int = 0):
+        """`attesi` = campioni previsti: serve solo se il file può passare i 4 GB (diventa RF64)."""
         self.bit = BIT[formato]
         self.canali = canali
         self.campioni = 0
+        self._lungo = attesi * canali * self.bit // 8 + 100 >= 2 ** 32
         self._cm = provvisorio(percorso)
         self._caso = np.random.default_rng(1)
 
@@ -258,12 +317,12 @@ class Scrittore:
         return self
 
     def _testa(self) -> bytes:
-        return onda.testata_wav(self.canali, FS, self.bit, self.bit == 32, self.campioni * self.canali * self.bit // 8)
+        return onda.testata_wav(self.canali, FS, self.bit, self.bit == 32, self.campioni * self.canali * self.bit // 8, self._lungo)
 
     def scrivi(self, x: np.ndarray) -> None:
         if x.ndim != 2 or x.shape[1] != self.canali:
             raise ValueError("forma dell'audio sbagliata")
-        if (self.campioni + len(x)) * self.canali * self.bit // 8 + 100 >= 2 ** 32:
+        if not self._lungo and (self.campioni + len(x)) * self.canali * self.bit // 8 + 100 >= 2 ** 32:
             raise ErroreLavoro("l'audio è troppo lungo per un file WAV")
         for i in range(0, len(x), FS * 10):
             y = x[i:i + FS * 10]
@@ -292,7 +351,7 @@ class Scrittore:
 
 def scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32") -> None:
     """`formato`: "float32" | "pcm24" | "pcm16"; i PCM con dither TPDF."""
-    with Scrittore(percorso, audio.shape[1], formato) as s:
+    with Scrittore(percorso, audio.shape[1], formato, len(audio)) as s:
         s.scrivi(audio)
 
 
@@ -307,7 +366,7 @@ def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, av
     nome = percorsi.nome_pulito(titolo)
     dati = ["-map", "0:a:0", "-map_metadata", "-1", *(["-metadata", f"title={nome}"] if nome else [])]
     if formato == "mp3":
-        from .master import picco_vero
+        from .master import picco_vero_pezzi
         prova, meno = uscita.with_name(uscita.stem + ".riascolto.wav"), 0.0
         try:
             with provvisorio(uscita) as tmp:
@@ -317,7 +376,7 @@ def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, av
                                        "-b:a", "320k", "-id3v2_version", "3", "-f", "mp3"],
                             tmp, info.durata_s, fetta(parte, 0.0, 0.7), "scrivo l'MP3")
                     decodifica(tmp, prova, avanza=fetta(parte, 0.7, 0.9))
-                    picco = max((picco_vero(x) for x in blocchi(prova)), default=0.0)
+                    picco = picco_vero_pezzi(blocchi(prova))
                     oltre = 20 * math.log10(max(picco, 1e-9)) - PICCO_MP3_DB
                     if oltre <= 0:
                         break
@@ -329,7 +388,7 @@ def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, av
     intero = uscita.with_name(uscita.stem + ".24bit.wav") if info.decimale else None
     try:
         if intero:
-            with Scrittore(intero, info.canali, "pcm24") as s:
+            with Scrittore(intero, info.canali, "pcm24", info.campioni) as s:
                 for x in blocchi(ingresso):
                     avanza(0.4 * s.campioni / info.campioni, "scrivo il FLAC")
                     s.scrivi(x)
@@ -347,7 +406,15 @@ def ricampiona(audio: np.ndarray, da_fs: int, a_fs: int) -> np.ndarray:
     """soxr VHQ, fase lineare, senza ritardo."""
     if da_fs == a_fs or not len(audio):
         return audio
-    return soxr.resample(audio.astype(np.float32, copy=False), da_fs, a_fs, quality="VHQ")
+    lungo = round(len(audio) * a_fs / da_fs)
+    if audio.nbytes < GRANDE:
+        return soxr.resample(audio.astype(np.float32, copy=False), da_fs, a_fs, quality="VHQ")
+    s, y, pos = soxr.ResampleStream(da_fs, a_fs, audio.shape[1], "float32", "VHQ"), vuoto((lungo + 16, audio.shape[1])), 0
+    for i in range(0, len(audio), _PEZZO):
+        z = s.resample_chunk(np.ascontiguousarray(audio[i:i + _PEZZO], dtype=np.float32), last=i + _PEZZO >= len(audio))[:len(y) - pos]
+        y[pos:pos + len(z)] = z
+        pos += len(z)
+    return y[:min(pos, lungo)]
 
 
 def picchi(percorso: Path, uscita: Path | None = None, *, avanza: Avanza = muto) -> Path:

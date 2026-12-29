@@ -51,7 +51,7 @@ FRETTA = 1.0          # 1.5 = driver che ripete pacchetti
 
 
 class _Stato:
-    input_overflow = False
+    input_overflow = input_underflow = output_underflow = False
 
 
 class RawInputStream:

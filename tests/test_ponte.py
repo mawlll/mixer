@@ -49,6 +49,14 @@ def test_elenco(p):
     assert s[2]["freq"] == [44100, 48000] and 96000 in s[0]["freq"]
 
 
+def test_linux_solo_schede_vere(p, monkeypatch):
+    monkeypatch.setattr(p, "MODI", {"ALSA": 1})
+    monkeypatch.setattr(p.sd, "query_hostapis", lambda: [{"name": "ALSA"}])
+    nomi = ("USB Audio: - (hw:2,0)", "default", "pulse", "pipewire", "jack")
+    monkeypatch.setattr(p.sd, "query_devices", lambda: [{"name": n, "hostapi": 0, "max_input_channels": 8, "max_output_channels": 2, "default_samplerate": 48000.0} for n in nomi])
+    assert [s["nome"] for s in p.schede()] == [nomi[0]]
+
+
 @pytest.mark.parametrize("scheda,canali", [(0, [3, 7]), (0, [1, 2, 3, 4, 5, 6, 7, 8]), (1, [2])])
 def test_ingressi_giusti(p, tmp_path, scheda, canali):
     x, f, livelli = presa(p, tmp_path, scheda=scheda, canali=canali)
@@ -94,6 +102,67 @@ def test_oltre_quattro_giga(p, tmp_path):
     from comune.onda import info_wav
     i = info_wav(f)
     assert i.campioni == 800_000_000 and i.canali == 2
+
+
+def test_testata_riparata_dopo_una_caduta(p, tmp_path):
+    from comune.onda import info_wav
+    f, copia = tmp_path / "a.wav", tmp_path / "caduta.wav"
+    w = p.Wav24(f, 2, 48000)
+    for _ in range(127):
+        w.scrivi(bytes(6 * 4800))                       # 12,7 s, e poi va via la corrente
+    w.f.flush()
+    copia.write_bytes(f.read_bytes() + b"\1\2\3\4")      # con un campione a metà
+    w.chiudi()
+    assert info_wav(copia).campioni == 480_000           # al sicuro fino a 10 s
+    assert p.ripara(copia) and info_wav(copia).campioni == 609_600
+    assert not p.ripara(copia) and not p.ripara(f)
+    d = p.testata24(1, 48000, 3000)
+    copia.write_bytes(d)
+    os.truncate(copia, 80 + 3 * 1_600_000_000)          # oltre 4 GB: diventa RF64
+    assert p.ripara(copia) and info_wav(copia).campioni == 1_600_000_000 and not p.ripara(copia)
+
+
+def test_blocchi_buttati_restano_zeri(p, tmp_path):
+    import queue
+    f = tmp_path / "presa.wav"
+    x = p.Presa({"scheda": 0, "freq": 48000, "canali": [1]}, p.schede(), None, f)
+    metti, giri = x.fila.put_nowait, []
+
+    def pieno(v):
+        giri.append(1)
+        if 10 <= len(giri) < 20:
+            raise queue.Full
+        metti(v)
+    x.fila.put_nowait = pieno
+    time.sleep(0.6)
+    x.ferma()
+    _, (y,) = campioni(f)
+    assert len(y) == x.contati == x.campioni and x.persi == 1
+    k = round(x.buchi[0] * 48000)
+    assert not any(y[k:k + 4800]) and any(y[k + 4801:k + 4900])
+    atteso = [0.1 * math.sin(2 * math.pi * 100 * i / 48000) for i in range(len(y))]
+    assert max(abs(a - b) for i, (a, b) in enumerate(zip(y, atteso)) if not k <= i < k + 4800) < 1e-5
+
+
+def test_buco_in_cuffia_non_sposta_il_mix(p, tmp_path, monkeypatch):
+    import sounddevice as sd
+    b = tmp_path / "base.wav"
+    w = p.Wav24(b, 2, 48000)
+    suono = b"".join(struct.pack("<i", k * 50 + 1)[:3] * 2 for k in range(96000))
+    w.scrivi(suono)
+    w.chiudi()
+    riempi, leggi = p.Presa._riempi, p.Presa._leggi_base
+    monkeypatch.setattr(p.Presa, "_riempi", lambda s, n: riempi(s, 1))
+
+    def disco_lento(s):
+        time.sleep(0.4)
+        leggi(s)
+    monkeypatch.setattr(p.Presa, "_leggi_base", disco_lento)
+    x, _, _ = presa(p, tmp_path, p.Base(b), uscita=0, secondi=1)
+    n, muto = len(sd.SUONATO), 4096 * 6
+    assert not any(sd.SUONATO[muto:muto + 6 * 4800])
+    assert bytes(sd.SUONATO[:muto]) == suono[:muto] and bytes(sd.SUONATO[n - 6 * 9600:n]) == suono[n - 6 * 9600:n]
+    assert x.buchi_mix == 1 and x.persi == 0
 
 
 def test_errori_chiari(p, tmp_path):
@@ -210,3 +279,127 @@ def test_invio_caduto_non_perde_niente(p, servizio):
         time.sleep(0.1)
     time.sleep(0.2)
     assert archivio.sorgenti(pid)[0]["nome"] == "Caduta.wav" and not list(p.REGISTRAZIONI.glob("*.wav"))
+
+
+def test_una_rifiutata_non_ferma_le_altre(p, servizio, monkeypatch):
+    from comune import archivio
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    manda = b.studio.manda
+
+    def scegli(f, progetto, nome, passo):
+        if nome.startswith("Enorme"):
+            raise p.Guasto("troppo grande")
+        return manda(f, progetto, nome, passo)
+    monkeypatch.setattr(b.studio, "manda", scegli)
+    for i, nome in enumerate(("Enorme", "Piccola")):
+        f = p.REGISTRAZIONI / f"{i}.wav"
+        w = p.Wav24(f, 1, 48000)
+        w.scrivi(b"\0\0\0" * 48000)
+        w.chiudi()
+        b._scheda(f, {"progetto_id": pid, "nome": nome})
+    b._manda()
+    assert [x["nome"] for x in archivio.sorgenti(pid)] == ["Piccola.wav"]
+    assert "Enorme" in b.errore and [f.name for f in p.REGISTRAZIONI.glob("*.wav")] == ["0.wav"]
+
+
+def test_disco_quasi_pieno_ferma_e_salva(p, servizio, monkeypatch):
+    from comune import archivio
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    assert b.stato()["libero"] > 0
+    ordine = {"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": pid, "nome": "Piena"}
+    monkeypatch.setattr(p, "SPAZIO_S", 0.3)
+    b.esegui(ordine)
+    monkeypatch.setattr(p, "libero", lambda: 0)
+    gira(b, 1.5)
+    assert b.presa is None and "disco quasi pieno" in b.errore
+    assert [x["nome"] for x in archivio.sorgenti(pid)] == ["Piena.wav"]
+    with pytest.raises(p.Guasto, match="disco quasi pieno"):
+        b.esegui(ordine)
+
+
+def test_disco_che_non_scrive_non_blocca_la_chiusura(p, servizio, monkeypatch):
+    from comune import archivio
+    from comune.onda import info_wav
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    b.esegui({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": pid, "nome": "Rotta"})
+    time.sleep(0.4)
+
+    def rotto(*a):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(b.presa.wav, "testata", rotto)
+    b.presa.wav.f.flush()
+    monkeypatch.setattr(b.presa.wav, "scrivi", rotto)
+    arrivati, manda = [], b.studio.manda
+    monkeypatch.setattr(b.studio, "manda", lambda f, *a: (arrivati.append(info_wav(f).campioni), manda(f, *a)))
+    gira(b, 1.5)
+    assert b.presa is None and "il disco non scrive" in b.errore
+    assert arrivati and arrivati[0] >= 9600 and [x["nome"] for x in archivio.sorgenti(pid)] == ["Rotta.wav"]     # testata rifatta prima dell'invio
+
+
+def test_buchi_segnati_accanto_e_nello_stato(p, servizio, monkeypatch):
+    import json
+
+    import sounddevice as sd
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    monkeypatch.setattr(b, "manda_ferme", lambda: None)
+    b.esegui({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [1], "progetto_id": 1, "nome": "Bucata"})
+    time.sleep(0.3)
+    monkeypatch.setattr(sd._Stato, "input_overflow", True)
+    time.sleep(0.8)
+    b.esegui({"azione": "ferma"})
+    u = b.stato()["ultima"]
+    assert u["nome"] == "Bucata" and u["persi"] > 50 == len(u["buchi"]) and 0.2 < u["buchi"][0] < 0.5
+    (j,) = p.REGISTRAZIONI.glob("*.json")
+    assert json.loads(j.read_text("utf-8")) == {"progetto_id": 1, **u}
+
+
+def test_motivo_della_fermata_resta(p, servizio, monkeypatch):
+    """Fermata da sola e poi rifiutata: si leggono tutti e due i motivi."""
+    from comune import archivio
+    from pannello import ponte
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    f = p.REGISTRAZIONI / "x.wav"
+    w = p.Wav24(f, 1, 48000)
+    w.scrivi(b"\0\0\0" * 48000)
+    w.chiudi()
+    b._scheda(f, {"progetto_id": pid, "nome": "Presa"})
+    monkeypatch.setattr(b.studio, "manda", lambda *_: (_ for _ in ()).throw(p.Guasto("non c'è spazio")))
+    b.errore = "disco quasi pieno"
+    b._manda()
+    assert "disco quasi pieno" in b.errore and "non c'è spazio" in b.errore and f.exists()
+    assert ponte.leggi()["libero_studio"] >= 0
+
+
+def test_scheda_staccata_si_vede(p, servizio, monkeypatch):
+    from comune import archivio
+    from pannello import ponte as lato
+    pid = archivio.progetto_crea("Prove", "")["id"]
+    monkeypatch.setattr(p, "MUTA_S", 0.5)
+    b = p.Ponte(p.Studio(f"http://127.0.0.1:{servizio}"))
+    b.giro()
+    lato.comanda({"azione": "registra", "scheda": 0, "freq": 48000, "canali": [2], "progetto_id": pid, "nome": "Staccata"})
+    gira(b, 0.8)
+    assert b.presa and not b.errore
+    b.presa.flusso.callback = b.presa._giro = lambda *a: None          # da qui la scheda tace
+    b.presa.visto = time.monotonic() - 1
+    b.presa.flusso.stop()
+    gira(b, 1.5)
+    assert b.presa is None and "staccata" in b.errore and len(archivio.sorgenti(pid)) == 1
+
+
+def test_mac_solo_la_frequenza_della_scheda(p, tmp_path, monkeypatch):
+    s = {"id": 0, "nome": "X", "modo": "Core Audio", "ingressi": 2, "uscite": 2, "freq": [44100], "freq_propria": 44100}
+    with pytest.raises(p.Guasto, match="sta a 44100 Hz"):
+        p.Presa({"scheda": 0, "canali": [1], "freq": 48000}, [s], None, tmp_path / "x.wav")
+
+
+def test_vuoti_detti_dal_driver(p, tmp_path, monkeypatch):
+    import sounddevice as sd
+    monkeypatch.setattr(sd._Stato, "input_underflow", True)
+    monkeypatch.setattr(sd._Stato, "output_underflow", True)
+    x, _, _ = presa(p, tmp_path, secondi=1)
+    assert x.persi and x.buchi_mix and min(x.buchi) >= 0.4          # quelli dell'avvio non contano

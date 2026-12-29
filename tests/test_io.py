@@ -190,6 +190,23 @@ def test_mp3_non_supera_il_massimo(tmp_path):
     meno = io.codifica(tmp_path / "f.wav", tmp_path / "a.mp3", "mp3")
     io.decodifica(tmp_path / "a.mp3", tmp_path / "b.wav")
     assert meno > 0 and picco_vero(io.leggi(tmp_path / "b.wav")) <= 1.0
+
+
+def test_mp3_picco_vero_a_pezzi(tmp_path):
+    """Un basso al massimo proprio dove il file si taglia (30 s): niente picchi finti, quindi volume intatto."""
+    from motore import master
+    t = np.arange(61 * FS) / FS
+    x = (10 ** (-0.5 / 20) * np.cos(2 * np.pi * 100 * t) * np.minimum(1, np.minimum(t, 61 - t) * 10))[:, None].astype(np.float32)
+    io.scrivi(tmp_path / "a.wav", x)
+    assert io.codifica(tmp_path / "a.wav", tmp_path / "a.mp3", "mp3") == 0
+    vero = master.picco_vero(x)
+    assert abs(20 * np.log10(vero) + 0.5) < 0.02
+    for secondi in (30.0, 7.123):
+        assert abs(20 * np.log10(master.picco_vero_pezzi(io.blocchi(tmp_path / "a.wav", secondi)) / vero)) < 0.02
+    colpo = np.zeros((3 * FS, 1), np.float32)       # un picco vero a cavallo del taglio si vede
+    colpo[FS - 1:FS + 1] = 0.8
+    assert master.picco_vero_pezzi([colpo[:FS], colpo[FS:2 * FS], colpo[2 * FS:]]) == master.picco_vero(colpo) > 0.9
+    assert master.picco_vero_pezzi([]) == 0 and master.picco_vero_pezzi([colpo]) == master.picco_vero(colpo)
     io.scrivi(tmp_path / "f.wav", x * 0.3)
     assert io.codifica(tmp_path / "f.wav", tmp_path / "a.mp3", "mp3") == 0
     assert not list(tmp_path.glob("*riascolto*"))
@@ -205,3 +222,45 @@ def test_troncato(tmp_path, nome):
         letti = io.decodifica(f, tmp_path / "u.wav")
         esito = io.troncato(f, io.sonda(f), letti)
         assert esito is None if manca is None else abs(esito - manca) < 0.7
+
+
+# ------------------------------------------------------------------------------ brani lunghi
+def test_vuoto_su_disco(tmp_path, monkeypatch):
+    monkeypatch.setattr(io.percorsi, "AUDIO", tmp_path)
+    monkeypatch.setattr(io, "GRANDE", 1000)
+    x = io.vuoto((5000, 2))
+    assert type(x) is np.ndarray and isinstance(x.base, np.memmap) and x.flags.writeable and not x.any()
+    x[7] = -2
+    y = io.copia(x)
+    y[8] = 1
+    assert (y[7] == -2).all() and not x[8].any() and io.picco(x) == 2 and io.mono(x)[7] == -2
+    assert not list((tmp_path / "_lavori").iterdir())                       # nessun file da ripulire, neanche dopo un crollo
+    monkeypatch.setattr(io.shutil, "disk_usage", lambda _: type("D", (), {"free": 10})())
+    with pytest.raises(ErroreLavoro, match="spazio"):
+        io.vuoto((5000, 2))
+
+
+def test_ricampiona_a_pezzi_uguale(tmp_path, monkeypatch):
+    x = np.random.default_rng(3).normal(0, 0.1, (75 * FS + 137, 2)).astype(np.float32)
+    for da, a in ((FS, 44100), (44100, FS)):
+        intero = io.ricampiona(x, da, a)
+        with monkeypatch.context() as m:
+            m.setattr(io.percorsi, "AUDIO", tmp_path)
+            m.setattr(io, "GRANDE", 1000)
+            pezzi = io.ricampiona(x, da, a)
+        assert abs(len(intero) - len(pezzi)) <= 1
+        n = min(len(intero), len(pezzi))
+        assert np.abs(intero[:n] - pezzi[:n]).max() < 1e-5
+
+
+def test_oltre_4_gb_rf64(tmp_path):
+    """`attesi` enorme: la testata è quella dei file oltre i 4 GB, e la leggono noi, libsndfile e ffmpeg."""
+    x = seno(1.5)
+    with io.Scrittore(tmp_path / "l.wav", 2, "float32", 2 ** 30) as s:
+        s.scrivi(x)
+    assert (tmp_path / "l.wav").read_bytes()[:4] == b"RF64"
+    i = onda.info_wav(tmp_path / "l.wav")
+    assert (i.campioni, i.canali, i.bit) == (len(x), 2, 32)
+    assert np.array_equal(io.leggi(tmp_path / "l.wav"), x) and np.array_equal(sf.read(tmp_path / "l.wav", dtype="float32")[0], x)
+    ff("-i", tmp_path / "l.wav", "-c:a", "pcm_f32le", tmp_path / "c.wav")
+    assert np.array_equal(io.leggi(tmp_path / "c.wav"), x)

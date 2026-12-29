@@ -14,7 +14,7 @@ Prove: `tests/vettori/*.json` (formato in fondo). `tests/vettori/genera.py` è l
 - I parametri si leggono una volta per blocco. Se cambiano, lo stato (`R`, `g`, `inv`, filtri) NON si azzera.
 - `log10`/`exp`/`pow` di JS e Python possono differire all'ultima cifra: per questo la tolleranza dei vettori non è zero.
 
-## Biquad (solo dove serve dentro un worklet: de-esser, valvola, S del «mono sotto»)
+## Biquad (solo dove serve dentro un worklet: rivelatore del compressore, de-esser, valvola, S del «mono sotto»)
 Coefficienti RBJ con `a0 = 1` (come `comune/filtri.py`). Passa alto, `w = 2π f/fs`, `C = cos w`, `alfa = sin w/(2q)`, `a0 = 1+alfa`:
 `b0 = (1+C)/2/a0`, `b1 = -(1+C)/a0`, `b2 = b0`, `a1 = -2C/a0`, `a2 = (1-alfa)/a0`. Per 12 dB/ottava `q = sqrt(0.5)`.
 Forma II trasposta, uno stato `z1, z2` (inizio 0) **per canale**:
@@ -28,7 +28,8 @@ In JS conviene azzerare `z1`/`z2` quando |z| < 1e-30: i numeri minuscoli rallent
 ## 1. Compressore
 Costanti: `s = 1 - 1/rapporto`, `k = ginocchio_db`, `ca = coef(attacco_ms)`, `cr = coef(rilascio_ms)`. Stato: `R = 0` (riduzione in dB, sempre >= 0).
 ```
-a = max(|x[c]|)
+v[c] = ascolta_da_hz > 0 ? passa_alto(x[c]) : x[c]     // RBJ 12 dB/ottava, q = sqrt(0.5), stato per canale
+a = max(|v[c]|)
 o = dB(a) - soglia_db
 se 2*o <= -k:        r = 0
 altrimenti se 2*o < k:  r = s * (o + k/2)^2 / (2*k)      // con k = 0 qui non si entra mai: niente divisione per zero
@@ -37,6 +38,7 @@ R = r + (R - r) * (r > R ? ca : cr)                    // il confronto usa R vec
 g = lin(trucco_db - R)
 y[c] = x[c] * (mix*g + 1 - mix)
 ```
+- `ascolta_da_hz` filtra solo quello che il rivelatore sente: la riduzione vale sul segnale intero, bassi compresi. `0` o campo mancante = spento, conti di sempre. Riaccenderlo da `0` = stato del filtro iniziale. Serve su bus e master: la cassa non abbassa tutto il resto.
 - `R` si aggiorna PRIMA di usarlo: agisce sullo stesso campione. Nessun anticipo.
 - Il recupero vale solo sulla parte trattata: con `mix = 0` esce l'originale.
 - Misuratore di riduzione: il massimo di `R` nel blocco.

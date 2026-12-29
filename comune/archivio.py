@@ -808,7 +808,7 @@ def _contesto(c: sqlite3.Connection, tipo: str, p: dict) -> dict[str, int]:
             if fine - r["da"] < 1:
                 raise ErroreSchema([{"campo": "", "errore": f"il tratto di «{s['nome']}» dura meno di un secondo: troppo corto per farne un brano"}])
             if fine - r["da"] > schema.DURATA_MAX_BRANO_S:
-                raise ErroreSchema([{"campo": f"ritagli[{i}].a", "errore": "un brano dura al massimo 20 minuti: scegli un tratto"}])
+                raise ErroreSchema([{"campo": f"ritagli[{i}].a", "errore": "un brano dura al massimo 24 ore: scegli un tratto"}])
         return {"progetto_id": b["progetto_id"], "brano_id": b["id"]}
     if tipo == "dividi_stereo" and _viva(c, "tracce", p["traccia_id"])["canali"] != 2:
         raise Conflitto("la traccia è mono: non c'è niente da dividere")

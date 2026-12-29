@@ -141,7 +141,7 @@ def test_lavori():
                ("pulisci", {"traccia_id": 1, "rumore": {"attivo": True, "profilo_da": 1}}), ("sottrai", {"completo_id": 1, "strumentale_id": 1}),
                ("automix", {"brano_id": 1, "stili": []}), ("automix", {"brano_id": 1, "stili": ["calda", "calda"]}),
                ("crea_brano", {"brano_id": 1, "ritagli": []}), ("crea_brano", {"brano_id": 1, "ritagli": [{"sorgente_id": 1, "da": 5, "a": 5}]}),
-               ("crea_brano", {"brano_id": 1, "ritagli": [{"sorgente_id": 1, "da": 0, "a": 1201}]}),
+               ("crea_brano", {"brano_id": 1, "ritagli": [{"sorgente_id": 1, "da": 0, "a": 86401}]}),
                ("trova_brani", {"sorgente_id": 1, "durata_min_s": 300, "durata_max_s": 200}), ("separa", {"traccia_id": 1, "parti": 5})]
     for tipo, p in cattivi:
         with pytest.raises(ErroreSchema):
@@ -181,3 +181,14 @@ def test_filtri_rbj():
     amp, w = 10 ** (6 / 40), 2 * math.pi / 48
     al = math.sin(w) / 2
     assert filtri.biquad("campana", 1000, 6, 1)[0] == pytest.approx((1 + al * amp) / (1 + al / amp))
+
+
+def test_ascolta_da_manca_nelle_versioni_vecchie():
+    p = schema.predefiniti(RUOLI)
+    for c in (p["tracce"]["1"], p["tracce"]["2"], *p["bus"].values(), p["master"]):
+        assert c["compressore"].pop("ascolta_da_hz") == 0
+    assert schema.valida(p, RUOLI) == schema.riallinea(p, RUOLI) == schema.predefiniti(RUOLI)
+    assert schema.valida(con("master.compressore.ascolta_da_hz", 100), RUOLI)["master"]["compressore"]["ascolta_da_hz"] == 100
+    for cattivo in (-1, 501, "100", None):
+        with pytest.raises(ErroreSchema):
+            schema.valida(con("master.compressore.ascolta_da_hz", cattivo), RUOLI)

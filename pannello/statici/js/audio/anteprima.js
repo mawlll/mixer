@@ -4,12 +4,14 @@
 import { byte } from "../api.js";
 import { NODO, Q_FILTRO } from "./filtri.js";
 import { automazioneDb, guadagno, impulsoRiverbero } from "./dinamica.js";
+import { GIUNTA_S, cuci, stacca } from "./confronto.js";
 
 export const FS = 48000;
 export const BUS = ["voci", "batteria", "strumenti"];
 const LISCIO = 0.008;                 // s: costante con cui i guadagni inseguono i comandi
 const FREQ_CURVA = 8000;              // Hz: la curva di automazione è un segnale lento, basta e avanza
 const PRESE = 3;                      // scaricamenti insieme
+const MASSIMO = 120;                  // s: come ANTEPRIMA_MAX_S in comune/schema.py, oltre il server rifiuta
 
 function verso(param, v, t, subito) {
   if (subito) { param.cancelScheduledValues(0); param.value = v; param.setValueAtTime(v, t); }
@@ -252,7 +254,7 @@ export class Anteprima extends EventTarget {
   // ---------------------------------------------------------------- audio
   async #prendi() {
     if (!this.#taglia || this.#taglia.signal.aborted) this.#taglia = new AbortController();
-    const segnale = this.#taglia.signal, { da, a } = this;
+    const segnale = this.#taglia.signal, { da, a } = this, prima = da >= GIUNTA_S && a - da + GIUNTA_S <= MASSIMO;
     const mancano = this.elenco.filter((t) => this.udibile(t.id) && !this.buffer.has(t.id));
     if (!mancano.length) return;
     this.daCaricare += mancano.length;
@@ -261,9 +263,11 @@ export class Anteprima extends EventTarget {
     const uno = async () => {
       for (let t; (t = mancano.shift());) {
         try {
-          const b = await this.ctx.decodeAudioData(await byte(`/tracce/${t.id}/audio?da=${da}&a=${a}`, { segnale }));
+          const b = await this.ctx.decodeAudioData(await byte(`/tracce/${t.id}/audio?da=${prima ? da - GIUNTA_S : da}&a=${a}`, { segnale }));
           if (segnale.aborted) return;
-          this.buffer.set(t.id, b);
+          const { buffer, testa } = prima ? stacca(this.ctx, b) : { buffer: b };
+          cuci(buffer, testa);
+          this.buffer.set(t.id, buffer);
           this.caricate++;
           const viva = this.tracce.get(t.id);
           if (this.suona && viva) this.#parti(viva, this.ctx.currentTime + 0.02);
