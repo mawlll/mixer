@@ -48,11 +48,13 @@ jobs:
           curl -sf http://127.0.0.1:28484/api/salute
       - name: Giro intero
         run: python3 tests/studio_vero.py
-      - name: Prove del pannello
-        run: |
-          ${{ matrix.motore }} build -q --platform linux/amd64 --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
-          ${{ matrix.motore }} run --rm --network none --tmpfs /tmp -v "$PWD:/app:ro" mixaggio_pannello:prove
+      - name: Prove Python
         if: matrix.motore == 'docker' && runner.os == 'Linux'
+        run: |
+          cd tests && P=$(for n in archivio schema api fuori sicurezza ponte; do echo tests/test_$n.py; done) && O=$(ls test_*.py | sed 's#^#tests/#' | grep -vxF "$P") && cd ..
+          prova() { docker build -q --target prove -f $1/Dockerfile -t mixaggio_$2:prove . && shift && n=$1 && shift && docker run --rm --network none --tmpfs /tmp -v "$PWD:/app:ro" mixaggio_$n:prove python -m pytest -q -p no:cacheprovider "$@"; }
+          prova pannello pannello $P
+          prova motore operaio $O
       - if: failure()
         run: ${{ matrix.motore }} ps -a; ${{ matrix.motore }} logs mixaggio_pannello --tail 40; ${{ matrix.motore }} logs mixaggio_operaio --tail 40
 
