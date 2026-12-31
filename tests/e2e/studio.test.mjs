@@ -173,6 +173,45 @@ test("confronto: volume pari davvero, passaggio, alla cieca, motivi, preferita",
   puliti(p); await p.context().close();
 });
 
+test("confronto: la differenza è mix meno originale, al suo livello vero, e resta fuori dalla cieca; Originale e Mix si scambiano suonando", PIANI, async () => {
+  // «Bis dal vivo» nasce da una registrazione sola: ha un originale intero
+  if (!(await api(`/brani/${stereo}/versioni`)).some((x) => x.origine === "auto")) { await api("/lavori", "POST", { tipo: "automix", brano_id: stereo, stili: ["naturale", "calda"], riferimento_id: null, usa_gusto: false }); await lavoriFiniti(); }
+  for (const v of (await api(`/brani/${stereo}/versioni`)).filter((x) => !x.rese.length)) await api("/lavori", "POST", { tipo: "rendi", versione_id: v.id });
+  await lavoriFiniti();
+  const p = await pagina(b); await p.addInitScript(() => { const s = AudioBufferSourceNode.prototype.start; window.__partenze = 0; AudioBufferSourceNode.prototype.start = function (...a) { window.__partenze++; return s.apply(this, a); }; }); await p.vai(`confronto/${stereo}`);
+  await p.waitForFunction(() => !document.querySelector(".suona").disabled, null, { timeout: 20000 });
+  const r = await p.evaluate(async () => {
+    const { Confronto } = await import("/statici/js/audio/confronto.js"), c = new Confronto(), FS = 48000;
+    // base: seno a 440; mix: la stessa base al doppio del volume, più un seno a 3000 solo a destra
+    const voce = (chiave, k, extra) => ({ chiave, carica: async (ctx, da, a) => { const n = Math.round((a - da) * FS), z = ctx.createBuffer(2, n, FS); for (let q = 0; q < 2; q++) { const x = z.getChannelData(q); for (let i = 0; i < n; i++) { const t = da + i / FS; x[i] = k * 0.1 * Math.sin(2 * Math.PI * 440 * t) + q * extra * Math.sin(2 * Math.PI * 3000 * t); } } return z; } });
+    const base = voce("originale", 1, 0), uguale = voce("uguale", 2, 0), diverso = voce("diverso", 2, 0.05), d = (k) => ({ chiave: `d-${k}`, meno: [k, "originale"] });
+    await c.prepara([base, uguale, diverso, d("uguale")], 5, 9);
+    const nulla = c.voci[3].piccoDb; c.scegli("d-uguale"); c.avvia(); await new Promise((f) => setTimeout(f, 100));      // suonando, le giunte del ciclo vengono cucite
+    await c.prepara([base, uguale, diverso, d("diverso")], 5, 9);
+    const v = c.voci, x = v[3], g = 10 ** ((v[0].lufs - v[2].lufs) / 20); c.ferma(); v.forEach((y) => { y.scuci?.(); y.scuci = y.giro = null; });
+    let errore = 0; for (let q = 0; q < 2; q++) { const m = v[2].buffer.getChannelData(q), o = v[0].buffer.getChannelData(q), s = x.buffer.getChannelData(q); for (let i = 0; i < s.length; i++) errore = Math.max(errore, Math.abs(s[i] - (m[i] * g - o[i]))); }
+    const fuori = { nulla, errore, picco: x.piccoDb, attuale: c.attuale, pari: x.correzione - v[0].correzione, testa: x.testa[0].length, satura: Math.max(...v.map((y) => y.piccoDb + y.correzione)) };
+    await c.prepara([d("manca"), base], 5, 9); fuori.manca = c.voci[0].errore; c.chiudi(); return fuori;
+  });
+  const t = JSON.stringify(r); console.log("differenza", t);
+  assert.ok(r.nulla < -90, `stesso suono a volume diverso: niente differenza ${t}`); assert.ok(r.errore < 1e-6, t); assert.ok(r.picco > -40, t); assert.equal(r.attuale, "d-diverso"); assert.ok(Math.abs(r.pari) < 1e-9, t); assert.equal(r.testa, 480); assert.ok(r.satura <= 0, t); assert.match(r.manca, /Manca/);
+  // i due bottoni: tutte le voci partono una volta sola, poi si cambia soltanto quale si sente
+  const orig = p.locator(".diretto button").nth(0), mix = p.locator(".diretto button").nth(1), premuto = (x) => x.getAttribute("aria-pressed");
+  const secondi = async () => { const [m, s] = (await p.textContent(".tempo-ora")).replace(",", ".").split(":").map(Number); return m * 60 + s; };
+  assert.equal(await premuto(mix), "true", "si parte dal mix"); await p.click(".suona"); await p.waitForTimeout(600);
+  const partite = await p.evaluate(() => window.__partenze), t1 = await secondi(); assert.ok(partite > 2);
+  for (const [b1, b2] of [[orig, mix], [mix, orig], [orig, mix]]) { await b1.click(); assert.equal(await premuto(b1), "true"); assert.equal(await premuto(b2), "false"); assert.match(await p.textContent(".suona"), /Ferma/); }
+  await p.keyboard.press("m"); assert.equal(await premuto(mix), "true"); await p.keyboard.press("o"); assert.equal(await premuto(orig), "true");
+  assert.equal(await p.evaluate(() => window.__partenze), partite, "cambiando niente riparte"); assert.ok(await secondi() > t1, "il tempo va avanti");
+  await p.keyboard.press("a"); assert.match(await mix.textContent(), /\(A\)/); assert.equal(await premuto(mix), "true"); await p.click(".suona");
+  const riga = p.locator('.voce-ab[data-chiave^="differenza-"]'); assert.equal(await riga.count(), 1); assert.match(await riga.textContent(), /non c'è differenza/);      // qui originale e mix finti sono lo stesso suono a volumi diversi
+  const menu = riga.locator("select"), altra = await menu.locator("option").evaluateAll((l) => l.find((x) => !x.selected).value);
+  await riga.locator(".chiama").click(); await menu.selectOption(altra); await p.waitForFunction(() => !document.querySelector(".suona").disabled);
+  assert.equal(await menu.inputValue(), altra); assert.equal(await riga.locator(".chiama").getAttribute("aria-pressed"), "true", "cambiando mix si resta sulla differenza");
+  const tutte = await p.locator(".voce-ab").count(); await p.click('text="Ascolta alla cieca"'); assert.equal(await p.locator(".voce-ab").count(), tutte - 1); assert.equal(await p.locator(".voce-ab select").count(), 0); assert.equal(await p.locator(".diretto").isVisible(), false);
+  puliti(p); await p.context().close();
+});
+
 test("il ciclo si chiude senza schiocco, nel banco e nel confronto", PIANI, async () => {
   const p = await pagina(b); await banco(p); const id = await id1(p), chiesti = [];
   p.on("request", (r) => { const m = r.url().match(/tracce\/(\d+)\/audio\?da=([\d.]+)/); if (m && Number(m[1]) === id) chiesti.push(Number(m[2])); });

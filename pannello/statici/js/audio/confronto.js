@@ -48,11 +48,30 @@ export async function trattoWav(via, da, a, segnale) {
   return { canali, fs: f.fs };
 }
 
+/** Quello che il mix ha cambiato: mix meno originale, campione per campione, col mix portato al volume percepito dell'originale. */
+export function sottrai(ctx, mix, base) {
+  const x = mix.buffer, y = base.buffer;
+  if (x.sampleRate !== y.sampleRate) throw new Error("Mix e originale hanno frequenze diverse: la differenza non si può fare");
+  const g = mix.lufs === null || base.lufs === null ? 1 : 10 ** ((base.lufs - mix.lufs) / 20), nc = Math.max(x.numberOfChannels, y.numberOfChannels), n = Math.min(x.length, y.length);
+  const meno = (p, q, l) => { const d = new Float32Array(l); for (let i = 0; i < l; i++) d[i] = p[i] * g - q[i]; return d; }, di = (l, c) => l[Math.min(c, l.length - 1)];
+  const canali = (b) => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c)), cx = canali(x), cy = canali(y), buffer = ctx.createBuffer(nc, n, x.sampleRate);
+  for (let c = 0; c < nc; c++) buffer.copyToChannel(meno(di(cx, c), di(cy, c), n), c);
+  const testa = mix.testa && base.testa && Array.from({ length: nc }, (_, c) => meno(di(mix.testa, c), di(base.testa, c), Math.min(mix.testa[0].length, base.testa[0].length)));
+  return { buffer, testa };
+}
+function misura(b) {
+  const canali = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
+  let picco = 0;
+  for (const c of canali) for (let i = 0; i < c.length; i++) { const x = Math.abs(c[i]); if (x > picco) picco = x; }
+  return { lufs: lufs(canali), piccoDb: 20 * Math.log10(picco || 1e-8) };
+}
+
 export class Confronto extends EventTarget {
   voci = []; suona = false; attuale = null; pari = true; da = 0; a = 0; carico = false;
   #taglia = null; #t0 = 0; #scarto = 0; #volume = 1;
 
-  /** voci: [{chiave, carica(ctx, da, a, segnale) -> AudioBuffer}]. Si scaricano solo quelle che mancano. */
+  /** voci: [{chiave, carica(ctx, da, a, segnale) -> AudioBuffer}], oppure [{chiave, meno: [mix, originale]}] = la differenza fra due voci che stanno prima.
+      Si scaricano solo quelle che mancano. */
   async prepara(voci, da, a) {
     const nuovo = da !== this.da || a !== this.a, stava = this.suona, vecchie = new Map(nuovo ? [] : this.voci.map((v) => [v.chiave, v]));
     const uguali = !nuovo && voci.length === this.voci.length && voci.every((v) => vecchie.has(v.chiave));
@@ -61,7 +80,7 @@ export class Confronto extends EventTarget {
     const { signal } = (this.#taglia = new AbortController());
     this.ferma(); if (nuovo) this.#scarto = 0;
     this.da = da; this.a = a; this.carico = true;
-    const pronte = voci.map((v) => vecchie.get(v.chiave) ?? { ...v });
+    const eraDifferenza = !!this.voci.find((v) => v.chiave === this.attuale)?.meno, pronte = voci.map((v) => vecchie.get(v.chiave) ?? { ...v });
     this.voci = pronte;
     this.ctx ??= new AudioContext({ sampleRate: FS, latencyHint: "interactive" });
     if (!this.uscita) { this.uscita = new GainNode(this.ctx, { gain: this.#volume }); this.uscita.connect(this.ctx.destination); }
@@ -70,29 +89,38 @@ export class Confronto extends EventTarget {
       if (v.buffer) continue;
       v.errore = null;
       try {
+        if (v.meno) {
+          const [mix, base] = v.meno.map((k) => pronte.find((x) => x.chiave === k));
+          if (!mix?.buffer || !base?.buffer) throw new Error("Manca una delle due voci da sottrarre");
+          for (const x of [mix, base]) { x.scuci?.(); x.scuci = x.giro = null; }      // la giunta del ciclo non deve finire nella differenza
+          const d = sottrai(this.ctx, mix, base);
+          Object.assign(v, d, misura(d.buffer));
+          this.#di();
+          continue;
+        }
         const prima = da >= GIUNTA_S, b = await v.carica(this.ctx, prima ? da - GIUNTA_S : da, a, signal);
         if (signal.aborted) return;
-        const canali = Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
-        let picco = 0;
-        for (const c of canali) for (let i = 0; i < c.length; i++) { const x = Math.abs(c[i]); if (x > picco) picco = x; }
-        Object.assign(v, prima ? stacca(this.ctx, b) : { buffer: b }, { lufs: lufs(canali), piccoDb: 20 * Math.log10(picco || 1e-8) });
+        const misure = misura(b);
+        Object.assign(v, prima ? stacca(this.ctx, b) : { buffer: b }, misure);
       } catch (e) { if (signal.aborted) return; v.errore = e.message; }
       this.#di();
       await new Promise((f) => setTimeout(f));            // un respiro all'interfaccia fra una voce e l'altra
     }
     this.carico = false;
     this.#pareggia();
-    if (!pronte.some((v) => v.chiave === this.attuale && v.buffer)) this.attuale = pronte.find((v) => v.buffer)?.chiave ?? null;
+    if (!pronte.some((v) => v.chiave === this.attuale && v.buffer)) this.attuale = (eraDifferenza && pronte.find((v) => v.meno && v.buffer) || pronte.find((v) => v.buffer && !v.meno))?.chiave ?? null;
     this.#di();
     if (stava) this.avvia();
   }
-  /** Il volume comune più alto a cui nessuna voce supera il fondo scala, mai sopra -14 LUFS. */
+  /** Il volume comune più alto a cui nessuna voce supera il fondo scala, mai sopra -14 LUFS.
+      La differenza non si pareggia: segue l'originale, così se il mix ha cambiato poco si sente piano. */
   #pareggia() {
-    const v = this.voci.filter((x) => x.buffer && x.lufs !== null), meta = Math.min(-14, ...v.map((x) => x.lufs - 0.3 - x.piccoDb));
-    for (const x of this.voci) x.correzione = x.lufs === null || x.lufs === undefined ? 0 : meta - x.lufs;
+    const base = (x) => (x.meno ? this.voci.find((y) => y.chiave === x.meno[1]) : x)?.lufs ?? null;
+    const v = this.voci.filter((x) => x.buffer && base(x) !== null), meta = Math.min(-14, ...v.map((x) => base(x) - 0.3 - x.piccoDb));
+    for (const x of this.voci) x.correzione = base(x) === null ? 0 : meta - base(x);
     this.meta = v.length ? meta : null;
   }
-  #livello(v) { return v.chiave === this.attuale ? 10 ** ((this.pari ? v.correzione ?? 0 : 0) / 20) : 0; }
+  #livello(v) { return v.chiave === this.attuale ? 10 ** ((this.pari ? v.correzione ?? 0 : v.meno ? Math.min(0, -0.3 - v.piccoDb) : 0) / 20) : 0; }
   avvia() {
     const vive = this.voci.filter((v) => v.buffer);
     if (!vive.length || this.suona) return;

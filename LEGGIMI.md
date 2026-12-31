@@ -24,7 +24,7 @@ Il motore usa 4 processori. Per cambiare: `MIXAGGIO_CPU`, numero intero, nel fil
 5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo. «A parole» capisce frasi come «voce più avanti» o «meno bassi». Se il browser si chiude con cambi non salvati, alla riapertura della stessa versione il Banco chiede se riprenderli o buttarli.
 6. **Lavorazioni** su una traccia: separa le parti (voce, batteria, basso, altro), pulisci (rumore, ronzio, clic, picchi tagliati), ricava la voce per sottrazione. Nascono tracce nuove, quella di partenza resta.
 7. **Mix automatico**: tre versioni, naturale, calda e moderna, ognuna coi suoi perché.
-8. **Rendi** produce il file vero. **Confronto** fa ascoltare le versioni a volume pari, anche alla cieca.
+8. **Rendi** produce il file vero. **Confronto** fa ascoltare le versioni a volume pari, anche alla cieca, accanto all'originale. Mentre suona, i bottoni «Originale» e «Mix» passano dall'uno all'altro all'istante, senza fermare (tasti O e M); «Mix» è l'ultima versione scelta nell'elenco. «Differenza» fa sentire solo quello che il mix scelto ha cambiato (mix meno originale): se è piano, il mix ha cambiato poco.
 9. **Esporta**: WAV 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.
 10. **Registra**: dalle schede audio del computer, una traccia per ingresso, anche ascoltando un mix in cuffia. Serve il ponte (sotto).
 11. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana. Con «Volume uniforme» un file mono che resta mono misura -19 LUFS invece di -16: suona da due casse, quindi si sente come gli altri.

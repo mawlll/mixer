@@ -34,7 +34,7 @@ Folders and optional settings: copy `.env.esempio` to `.env`.
 | Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop. It also understands phrases such as "voce più avanti". |
 | Parts | Separates voice, drums, bass and the rest (Demucs), removes noise, hum and clicks, splits a stereo track into left and right. New tracks are added, the original stays. |
 | Automatic mix | Three versions, natural, warm and modern. Every decision comes with the measurement behind it. |
-| Compare | Versions side by side at matched loudness, also blind. |
+| Compare | Versions side by side at matched loudness, also blind. Switch between original and mix while it plays, or hear only the difference. |
 | Record | Records from the computer's audio interfaces, one track per input, while you listen to a mix. Needs the small bridge below. |
 | Convert | MP3, M4A, Opus, OGG, FLAC, WAV; one file per channel or per pair; even loudness without squashing the dynamics. |
 | Export | WAV 24 or 16 bit, FLAC, MP3 320, or the processed tracks in a zip. |

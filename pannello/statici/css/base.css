@@ -203,6 +203,11 @@ input.tempo { width: 104px; }
 @media (max-width: 760px) { .proposta { grid-template-columns: 24px minmax(0, 1fr) auto; } .proposta > input { grid-row: 1; } .proposta .tempi { grid-column: 2; } .proposta .pulsante { grid-column: 3; grid-row: 1; } .proposta .segno { grid-column: 3; grid-row: 2; justify-self: end; } .taglia canvas.onda { height: 180px; } }
 
 /* confronto */
+.diretto { display: flex; gap: 4px; }
+.diretto[hidden] { display: none; }
+.diretto .pulsante { min-height: 44px; min-width: 110px; font-weight: 500; }
+.diretto .pulsante[aria-pressed=true] { background: var(--accento); border-color: var(--accento); color: var(--su-accento); }
+@media (max-width: 760px) { .diretto { order: -1; flex: 1 1 100%; } .diretto .pulsante { flex: 1 1 0; min-width: 0; min-height: 48px; overflow-wrap: anywhere; } }
 .voci-ab { display: grid; gap: 8px; }
 .voce-ab { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; background: var(--rialzo); border: 1px solid var(--riga); border-radius: 12px; padding: 8px 12px 8px 8px; }
 .voce-ab.ora { border-color: var(--bordo-campo); background: var(--campo); }

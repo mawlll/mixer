@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org): the first number changes when old projects or settings need a manual step, the second for new features, the third for fixes.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- Compare: while it plays, the "Originale" and "Mix" buttons switch between the two instantly, without stopping (keys O and M). "Mix" is the last version picked in the list, or the latest automatic mix if none was picked.
+- Compare: "Differenza" plays only what the chosen mix changed (mix minus original, at matched loudness). It needs a song with a whole original recording, and stays out of blind listening.
+
 ## [1.1.1] - 2026-12-29
 
 ### Fixed
