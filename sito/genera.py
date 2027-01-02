@@ -31,7 +31,7 @@ T = {
   ("funzioni", "Funzioni", "Cosa fa ogni sezione, dal taglio all'esportazione.", [
     ("Taglia", "Apre un concerto o una prova intera e propone dove stanno i brani. Inizio e fine li controlli tu, a orecchio."),
     ("Multitraccia", "Più registrazioni diventano un brano, fino a 64 tracce. Quelle fatte con registratori diversi si mettono in pari da sole, e il programma dice quanto è sicuro."),
-    ("Banco", "Volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, in ciclo. «A parole» capisce frasi come «voce più avanti»."),
+    ("Banco", "Volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, in ciclo. Ascolto in mono, correlazione e volume percepito. Funziona anche da telefono. «A parole» capisce frasi come «voce più avanti»."),
     ("Lavorazioni", "Separa voce, batteria, basso e altro da un file stereo. Toglie rumore, ronzio e clic. Divide uno stereo in sinistra e destra. La traccia di partenza resta."),
     ("Mix automatico", "Tre versioni: naturale, calda, moderna. Accanto a ogni scelta c'è la misura che l'ha decisa."),
     ("Confronto", "Le versioni una accanto all'altra a volume pari, anche alla cieca. Mentre suona passi dall'originale al mix all'istante, oppure senti solo la differenza."),
@@ -92,7 +92,7 @@ T = {
   ("features", "Features", "What each section does, from cutting to export.", [
     ("Cut", "Opens a whole concert or rehearsal and proposes where the songs are. You check start and end by ear."),
     ("Multitrack", "Several recordings become one song, up to 64 tracks. Files from different recorders are aligned automatically, with a confidence figure."),
-    ("Console", "Volume, pan, equalizer, compressor, gate, de-esser, saturation, reverb, echo, automation, buses and master. The preview plays at once, on a loop."),
+    ("Console", "Volume, pan, equalizer, compressor, gate, de-esser, saturation, reverb, echo, automation, buses and master. The preview plays at once, on a loop. Mono check, correlation and loudness meters. It works on a phone too."),
     ("Processing", "Separates voice, drums, bass and the rest from a stereo file. Removes noise, hum and clicks. Splits a stereo track into left and right. The original track stays."),
     ("Automatic mix", "Three versions: natural, warm, modern. Next to each choice is the measurement behind it."),
     ("Compare", "Versions side by side at matched loudness, also blind. Switch between original and mix while it plays, or hear only the difference."),

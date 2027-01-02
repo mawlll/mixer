@@ -2,6 +2,24 @@
 
 Versions follow [Semantic Versioning](https://semver.org): the first number changes when old projects or settings need a manual step, the second for new features, the third for fixes.
 
+## [1.3.0] - 2027-01-02
+
+### Added
+- Console: "Mono" and "−20 dB" change only what you hear, never the mix.
+- Console, master: left/right correlation meter and loudness since playback started ("Intero"), next to the 3-second value.
+- Console meters: peak hold, and a red strip that shows how much the compressor of each channel takes away. Green now ends at −18 dB, yellow at 0.
+- Console on a phone, upright or sideways: one part at a time (Fader, Canale, Onda), a row with the meters of all channels, play always in reach.
+
+### Changed
+- Console: processors are grouped in the order of the signal (Ingresso, EQ, Dinamica, Mandate, or Uscita on the master), and a dot shows which groups are in use. Everything fits one screen on laptops and tablets too.
+- Compressor: the curve sits in its own square, with level and reduction scrolling beside it.
+- Light theme: meters keep a dark background, like the graphs.
+- Jobs page: shows the last 12 finished jobs, the others on request.
+
+### Fixed
+- Console on tablets and sideways phones: equalizer and processors ran off the right edge.
+- Phone: the last item of the top menu was cut off.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

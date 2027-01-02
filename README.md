@@ -31,7 +31,7 @@ Folders and optional settings: copy `.env.esempio` to `.env`.
 | Projects | Import by drag and drop or from a read-only folder. Every file is analysed: loudness, peaks, spectrum, clipping, and whether the file is truncated. |
 | Cut | Opens a whole concert or rehearsal and proposes where the songs are. You check start and end by ear. |
 | Multitrack | Several recordings become one song, up to 64 tracks. Files from different recorders are aligned, clock drift included, with a confidence figure. |
-| Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop. It also understands phrases such as "voce più avanti". |
+| Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop. Mono check, correlation and loudness meters. On a phone it shows one part at a time. It also understands phrases such as "voce più avanti". |
 | Parts | Separates voice, drums, bass and the rest (Demucs), removes noise, hum and clicks, splits a stereo track into left and right. New tracks are added, the original stays. |
 | Automatic mix | Three versions, natural, warm and modern. Every decision comes with the measurement behind it. |
 | Compare | Versions side by side at matched loudness, also blind. Switch between original and mix while it plays, or hear only the difference. |

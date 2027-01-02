@@ -1,5 +1,5 @@
 // Avvio, testata e passaggio fra le pagine (indirizzi #/…).
-import { h, svuota, pulsante, finestra, avvisa, avvisaErrore } from "./dom.js";
+import { h, svuota, pulsante, icona, finestra, avvisa, avvisaErrore } from "./dom.js";
 import { lavori, NOMI_LAVORI, aperto } from "./api.js";
 import { cambiaLuce } from "./tela.js";
 import { inviiAperti } from "./carica.js";
@@ -18,17 +18,19 @@ const ricorda = (k, v) => { try { if (v === undefined) return localStorage.getIt
 function luce(b) {
   document.documentElement.dataset.luce = b ? "buia" : "chiara";
   svuota(bottoneLuce, pulsante(b ? "Accendi la luce" : "Abbassa la luce", () => { ricorda("luce", b ? "chiara" : "buia"); luce(!b); }, { icona: b ? "sole" : "luna", solo: true }));
+  document.querySelector("meta[name=theme-color]").content = b ? "#090c0a" : "#e0e7e2";      // la barra del telefono segue la testata
   cambiaLuce();
 }
 const bottoneLuce = h("span");
 
 // ---------------------------------------------------------------- testata
-const voci = [["Progetti", "#/"], ["Registra", "#/registra"], ["Converti", "#/converti"], ["Lavori", "#/lavori"], ["Impostazioni", "#/impostazioni"]].map(([t, via]) => h("a", { href: via }, t));
+const voci = [["Progetti", "#/"], ["Registra", "#/registra"], ["Converti", "#/converti"], ["Lavori", "#/lavori"], ["Impostazioni", "#/impostazioni"]].map(([t, via]) => h("a", { href: via }, via === "#/impostazioni" && icona("ingranaggio"), h("span", null, t)));
 const ora = h("span", { class: "lavori-ora", "aria-live": "off" });
 document.getElementById("testata").append(h("span", { class: "marca" }, "Mixer"), h("nav", { class: "gruppo", "aria-label": "Pagine" }, voci), h("span", { class: "spazio" }), ora, bottoneLuce,
   // da internet si entra con nome e parola: serve anche l'uscita
-  ...(["127.0.0.1", "localhost"].includes(location.hostname) ? [] : [pulsante("Esci", () => fetch("/esci", { method: "POST" }).finally(() => { location.href = "/"; }))]));
+  ...(["127.0.0.1", "localhost"].includes(location.hostname) ? [] : [h("button", { type: "button", class: "pulsante esci", "aria-label": "Esci", su: { click: () => fetch("/esci", { method: "POST" }).finally(() => { location.href = "/"; }) } }, icona("esci"), h("span", null, "Esci"))]));
 function mostraLavori() {
+  voci[3].classList.toggle("vivo", lavori.collegato && lavori.operaioVivo && lavori.aperti.size > 0);      // su telefono il nome del lavoro non ci sta: resta un punto
   if (!lavori.collegato) { svuota(ora, h("span", { class: "guasto" }, "Collegamento perso, riprovo")); return; }
   const a = [...lavori.aperti.values()], l = a.find((x) => x.stato === "in_corso") ?? a[0];
   if (!lavori.operaioVivo) { svuota(ora, h("span", { class: "guasto", title: "Il container mixaggio_operaio non risponde: i lavori restano in coda" }, "Operaio fermo")); return; }

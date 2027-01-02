@@ -40,11 +40,11 @@ registerProcessor("mixaggio-effetti", class extends AudioWorkletProcessor {
   }
 });
 
-/** Un ingresso per canale del banco: picco e valore efficace, sinistra e destra. L'ultimo ingresso (master) anche pesato K. */
+/** Un ingresso per canale del banco: picco e valore efficace, sinistra e destra. Dell'ultimo (master) anche la correlazione e, in fondo, l'energia pesata K. */
 registerProcessor("mixaggio-misura", class extends AudioWorkletProcessor {
   constructor({ numberOfInputs: n }) {
     super();
-    this.n = n; this.v = new Float32Array(n * 4 + 1); this.campioni = 0; this.k = [new FiltroK(), new FiltroK()]; this.finito = false;
+    this.n = n; this.v = new Float32Array(n * 4 + 2); this.incrocio = 0; this.campioni = 0; this.k = [new FiltroK(), new FiltroK()]; this.finito = false;
     this.port.onmessage = () => { this.finito = true; };
   }
   process(ingressi) {
@@ -57,16 +57,19 @@ registerProcessor("mixaggio-misura", class extends AudioWorkletProcessor {
       for (let j = 0; j < x.length; j++) { const a = x[j] < 0 ? -x[j] : x[j]; if (a > p) p = a; s += a * a; }
       v[i * 4 + c] = p; v[i * 4 + 2 + c] += s;
     }
-    const m = ingressi[this.n - 1];
+    const m = ingressi[this.n - 1], sin = m[0], des = m[Math.min(1, m.length - 1)];
+    if (sin) for (let j = 0; j < sin.length; j++) this.incrocio += sin[j] * des[j];
     for (let c = 0; c < 2; c++) {
       const x = m[Math.min(c, m.length - 1)];
-      if (x) for (let j = 0; j < x.length; j++) { const y = this.k[c].uno(x[j]); v[this.n * 4] += y * y; }
+      if (x) for (let j = 0; j < x.length; j++) { const y = this.k[c].uno(x[j]); v[this.n * 4 + 1] += y * y; }
       this.k[c].asciuga();
     }
     this.campioni += 128;
     if (this.campioni >= 1536) {
+      const u = (this.n - 1) * 4, forza = Math.sqrt(v[u + 2] * v[u + 3]);
+      v[this.n * 4] = forza > 1e-6 ? this.incrocio / forza : 0; this.incrocio = 0;
       for (let i = 0; i < this.n; i++) for (let c = 2; c < 4; c++) v[i * 4 + c] = Math.sqrt(v[i * 4 + c] / this.campioni);
-      v[this.n * 4] /= this.campioni;
+      v[this.n * 4 + 1] /= this.campioni;
       this.port.postMessage(v.slice());
       v.fill(0); this.campioni = 0;
     }

@@ -18,6 +18,8 @@ function verso(param, v, t, subito) {
   else { param.cancelScheduledValues(t); param.setTargetAtTime(v, t, LISCIO); }
 }
 
+const media = (v) => v.reduce((a, x) => a + x, 0) / v.length, inLufs = (m) => (m > 1e-9 ? -0.691 + 10 * Math.log10(m) : null);
+
 // spento = livello zero: un effetto tolto dal processore lascerebbe passare la mandata così com'è
 const ecoDi = (p, acceso) => ({ ...p, attivo: true, livello_db: acceso ? p.livello_db : -60 });
 
@@ -93,8 +95,8 @@ class Catena {
 }
 
 export class Anteprima extends EventTarget {
-  suona = false; tracce = new Map(); buffer = new Map(); da = 0; a = 0; caricate = 0; daCaricare = 0; livelli = null; breve = []; scelto = null; vuole = false;
-  #t0 = 0; #scarto = 0; #taglia = null; #moduli = null; #riv = null; #sospendi = 0; #giro = 0;
+  suona = false; tracce = new Map(); buffer = new Map(); da = 0; a = 0; caricate = 0; daCaricare = 0; livelli = null; breve = []; blocchi = []; scelto = null; vuole = false; mono = false; attenuato = false;
+  #t0 = 0; #scarto = 0; #taglia = null; #moduli = null; #riv = null; #sospendi = 0; #giro = 0; #pezzi = 0;
 
   get durata() { return this.a - this.da; }
   get carica() { return this.caricate < this.daCaricare; }
@@ -128,17 +130,20 @@ export class Anteprima extends EventTarget {
   // ---------------------------------------------------------------- costruzione
   #monta() {
     const c = this.ctx, p = this.p, guad = (v = 1) => new GainNode(c, { gain: v });
-    this.ascolto = guad(this.volume ?? 1);
+    this.ascolto = guad(this.#forza());
+    // solo per chi ascolta: la somma in mono sta dopo i misuratori e non tocca il mix
+    this.somma1 = new GainNode(c, { gain: 1, channelCount: this.mono ? 1 : 2, channelCountMode: "explicit" });
     this.fine = guad(0);
     this.master = new Catena(this, "master");
     this.somma = new GainNode(c, { gain: 1, channelCount: 2, channelCountMode: "explicit" });
     this.somma.connect(this.master.ingresso);
-    this.master.uscita.connect(this.fine).connect(this.ascolto).connect(c.destination);
+    this.master.uscita.connect(this.fine).connect(this.somma1).connect(this.ascolto).connect(c.destination);
     this.misura = new AudioWorkletNode(c, "mixaggio-misura", { numberOfInputs: this.elenco.length + BUS.length + 1 });
     this.misura.connect(guad(0)).connect(c.destination);      // collegata, muta: altrimenti il browser non la fa girare
     this.misura.port.onmessage = (e) => {
       this.livelli = e.data; this.breve.push(e.data.at(-1));
       if (this.breve.length > 94) this.breve.shift();         // 94 pezzi da 32 ms = 3 s
+      if (++this.#pezzi % 3 === 0 && this.breve.length >= 12 && this.blocchi.length < 40000) this.blocchi.push(media(this.breve.slice(-12)));   // blocchi da 384 ms, uno ogni 96
       this.#di("livelli");
     };
     this.spettro = new AnalyserNode(c, { fftSize: 8192, smoothingTimeConstant: 0.8, minDecibels: -100, maxDecibels: 0 });
@@ -328,7 +333,7 @@ export class Anteprima extends EventTarget {
     this.suona = true; this.vuole = false;
     const via = this.ctx.currentTime + 0.06;
     this.#t0 = via - this.#scarto;
-    this.breve = [];
+    this.breve = []; this.blocchi = [];
     for (const t of this.tracce.values()) this.#parti(t, via);
     this.fine.gain.cancelScheduledValues(0); this.fine.gain.setTargetAtTime(1, this.ctx.currentTime, 0.004);
     this.#di("stato");
@@ -360,7 +365,21 @@ export class Anteprima extends EventTarget {
     const ciclo = this.#ciclo(), t = this.ctx.currentTime - (this.ctx.outputLatency || 0) - this.#t0;
     return this.da + ((t % ciclo) + ciclo) % ciclo;
   }
-  volumeAscolto(v) { this.volume = v; if (this.ascolto) verso(this.ascolto.gain, v, this.ctx.currentTime, false); }
+  #forza() { return (this.volume ?? 1) * (this.attenuato ? 0.1 : 1); }
+  #volume() { if (this.ascolto && this.ctx) verso(this.ascolto.gain, this.#forza(), this.ctx.currentTime, false); }
+  volumeAscolto(v) { this.volume = v; this.#volume(); }
+  /** Abbassa l'ascolto di 20 dB senza perdere il volume scelto. */
+  attenua(si) { this.attenuato = si; this.#volume(); }
+  /** Ascolto in mono: metà della somma di sinistra e destra, su tutti e due i lati. Il cambio passa per un attimo di silenzio, o si sente uno schiocco. */
+  inMono(si) {
+    this.mono = si;
+    if (!this.somma1 || !this.ctx) return;
+    const n = this.somma1, cambia = () => { n.channelCount = this.mono ? 1 : 2; if (this.ctx) verso(n.gain, 1, this.ctx.currentTime, false); };
+    clearTimeout(this.#attesaMono);
+    if (!this.suona) { cambia(); return; }
+    verso(n.gain, 0, this.ctx.currentTime, false); this.#attesaMono = setTimeout(cambia, 45);
+  }
+  #attesaMono = 0;
 
   // ---------------------------------------------------------------- per i disegni
   catenaDi(chi) { return chi === "master" ? this.master : this.bus?.[chi]?.catena ?? this.tracce.get(Number(chi))?.catena; }
@@ -376,8 +395,14 @@ export class Anteprima extends EventTarget {
   /** LUFS degli ultimi 3 secondi (prima del volume d'ascolto); null in silenzio. */
   volumeBreve() {
     if (this.breve.length < 12) return null;
-    const m = this.breve.reduce((a, x) => a + x, 0) / this.breve.length;
-    return m > 1e-9 ? -0.691 + 10 * Math.log10(m) : null;
+    return inLufs(media(this.breve));
+  }
+  /** LUFS da quando si è premuto Ascolta, con le soglie di BS.1770 (-70 assoluta, -10 relativa); null se non c'è ancora niente. */
+  volumeIntero() {
+    const forti = this.blocchi.filter((x) => x > 1.172e-7);
+    if (!forti.length) return null;
+    const soglia = media(forti) / 10;
+    return inLufs(media(forti.filter((x) => x > soglia)));
   }
   chiudi() { this.#taglia?.abort(); clearTimeout(this.#sospendi); clearTimeout(this.#riv); this.ferma(); this.buffer.clear(); this.ctx?.close(); this.ctx = null; this.tracce.clear(); }
   #di(nome, detail) { this.dispatchEvent(new CustomEvent(nome, { detail })); }

@@ -57,6 +57,7 @@ main:focus { outline: none; }
 .testata .lavori-ora a, .testata .guasto { display: block; min-width: 0; line-height: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .testata .guasto { color: var(--errore); }
 .testata .conta { font-variant-numeric: tabular-nums; }
+.testata nav .icona, .testata .esci .icona { display: none; }
 
 /* pagine */
 .pagina { max-width: 1360px; margin: 0 auto; padding: 24px 24px 64px; display: grid; gap: 32px; }
@@ -237,12 +238,25 @@ kbd { font: inherit; font-weight: 500; }
 
 @media (max-width: 760px) {
   html { font-size: 15px; }
-  .testata { padding: 0 8px; gap: 0; } .testata a { padding: 0 8px; font-size: 15px; } .testata .marca { display: none; }
-  .testata progress, .testata .lavori-ora a { display: none; }
+  .testata { padding: 0 8px; gap: 0; } .testata a { padding: 0 7px; font-size: 14px; } .testata .marca { display: none; }
+  .testata progress, .testata .lavori-ora a, .testata .conta { display: none; }
+  /* impostazioni e uscita diventano icone: le voci ci stanno tutte */
+  .testata nav .icona, .testata .esci .icona { display: block; } .testata nav a:has(.icona), .testata .esci { width: 40px; padding: 0; justify-content: center; } .testata nav a:has(.icona) span, .testata .esci span { display: none; }
+  .testata nav a { position: relative; } .testata nav a.vivo::after { content: ""; position: absolute; top: 10px; right: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .testata .guasto { max-width: 96px; }
   .pagina { padding: 16px 16px 48px; gap: 24px; }
   .pulsante { min-height: 40px; } .pulsante.solo { width: 40px; }
   input[type=text], input[type=password], select { min-height: 40px; font-size: 16px; }
   .elenco-progetti > li { grid-template-columns: minmax(0, 1fr) auto; } .elenco-progetti .quanti { grid-column: 1; grid-row: 2; }
+}
+/* dito: bersagli da 40 px in su, anche su tablet */
+@media (pointer: coarse) {
+  .pulsante { min-height: 40px; } .pulsante.solo { width: 40px; }
+  input[type=text], input[type=password], input[type=number], select { min-height: 40px; }
+  .spunta { min-height: 40px; } .menu button { padding: 12px; }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; }
+  input[type=range] { height: 40px; }
+  .elenco .nome a, .elenco .altri a, .elenco-progetti a { display: inline-block; padding: 10px 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .voce-ab .segno { margin-left: 8px; }

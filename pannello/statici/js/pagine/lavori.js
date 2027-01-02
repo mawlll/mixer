@@ -7,7 +7,8 @@ export async function apri() {
   const dentro = h("div", { class: "dentro" }), finiti = h("div", { class: "dentro" });
   const dove = (l) => l.tipo === "converti" ? `#/converti/${l.progetto_id}` : l.brano_id ? `#/banco/${l.brano_id}` : l.tipo === "trova_brani" ? `#/taglia/${l.sorgente_id}` : l.progetto_id ? `#/progetto/${l.progetto_id}` : null;
   const quanto = (l) => { const s = l.finito - l.iniziato; return l.iniziato && l.finito ? (s < 90 ? `, ${numero(s, 0)} s` : `, ${numero(s / 60, 1)} min`) : ""; };
-  const righe = new Map();
+  const righe = new Map(), POCHI = 12;
+  let tuttiFiniti = false;
   function riga(l) {
     const vivo = aperto(l);
     const el = h("div", { class: "lavoro", dati: { id: l.id } }, h("div", null, h("strong", null, NOMI_LAVORI[l.tipo]), " ", h("span", { class: "segno" }, STATI_LAVORI[l.stato]),
@@ -22,7 +23,7 @@ export async function apri() {
     righe.clear();
     const vivi = tutti.filter(aperto).sort((x, y) => (y.stato === "in_corso") - (x.stato === "in_corso") || x.id - y.id), chiusi = tutti.filter((l) => !aperto(l));
     svuota(dentro, vivi.length ? vivi.map(riga) : h("p", { class: "vuoto" }, "Nessun lavoro in corso. L'operaio ne fa uno pesante per volta: quelli che lanci si mettono in fila qui."));
-    svuota(finiti, chiusi.length ? chiusi.map(riga) : h("p", { class: "vuoto" }, "Ancora nessun lavoro finito."));
+    svuota(finiti, chiusi.length ? [chiusi.slice(0, tuttiFiniti ? undefined : POCHI).map(riga), chiusi.length > POCHI && !tuttiFiniti && h("div", { class: "azioni" }, pulsante(`Mostra gli altri ${chiusi.length - POCHI}`, () => { tuttiFiniti = true; mostra(); }))] : h("p", { class: "vuoto" }, "Ancora nessun lavoro finito."));
   }
   const su = ({ detail: l }) => {
     const i = tutti.findIndex((x) => x.id === l.id), r = righe.get(l.id);

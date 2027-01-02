@@ -1,11 +1,11 @@
 // Il Banco: canali, dettaglio del canale scelto, anteprima dal vivo, versioni.
-import { h, svuota, pulsante, finestra, conferma, chiediTesto, conCura, menu, avvisa, avvisaErrore, scelta, campo, tempo, leggiTempo, numero, valoreTesto, limita, quante, data, peso } from "../dom.js";
+import { h, svuota, pulsante, finestra, conferma, chiediTesto, conCura, menu, avvisa, avvisaErrore, icona, scelta, campo, tempo, leggiTempo, numero, valoreTesto, limita, quante, data, peso } from "../dom.js";
 import { leggi, crea, cambia, togli, schema as prendiSchema, lavori } from "../api.js";
 import { Stato, bozze, uguali } from "../stato.js";
 import { Legami, faderPosizione, faderDb } from "../comandi.js";
 import { GraficoEq, Curva, riduzione, TIPI_EQ } from "../grafici.js";
 import { Onda, RIGHELLO, tratto, testina } from "../onda.js";
-import { tintaDi } from "../tela.js";
+import { Tela, tintaDi } from "../tela.js";
 import { Anteprima, BUS } from "../audio/anteprima.js";
 import { automazioneDb } from "../audio/dinamica.js";
 import * as lavorazioni from "../lavorazioni.js";
@@ -19,6 +19,8 @@ const ORIGINI = { auto: "automatica", manuale: "manuale", copia: "copia" };
 // quello che si porta da un canale all'altro: il trattamento, non volume, muto, tempi e instradamento
 const COPIABILI = ["hpf", "lpf", "eq", "gate", "compressore", "deesser", "saturazione", "mandate", "larghezza"];
 let copiate = null;
+// telefono: una parte per volta (le stesse due condizioni stanno in banco.css)
+const STRETTO = matchMedia("(max-width: 760px) and (orientation: portrait), (max-height: 599px) and (orientation: landscape)");
 
 export async function apri([id, versioneId]) {
   const [sc, brano0, versioni0] = await Promise.all([prendiSchema(), leggi(`/brani/${id}`), leggi(`/brani/${id}/versioni`)]);
@@ -159,10 +161,13 @@ export async function apri([id, versioneId]) {
   const bAuto = pulsante("Togli l'automazione", () => { scriviAuto([]); punto = -1; }, { tipo: "piatto" });
   const mostraAuto = () => { bAuto.hidden = !automazione()?.length; bDisegna.disabled = !tracciaDi(scelto); };
   const volume = h("input", { type: "range", min: -30, max: 6, step: 1, value: 0, "aria-label": "Volume d'ascolto, non tocca il mix", su: { input: () => audio.volumeAscolto(volume.valueAsNumber <= -30 ? 0 : 10 ** (volume.valueAsNumber / 20)) } });
+  const tastoSala = (testo, titolo, fai) => { const b = h("button", { type: "button", class: "tasto solo-t", "aria-pressed": "false", title: titolo, su: { click: () => { const v = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", String(v)); fai(v); } } }, testo); return b; };
+  const bMono = tastoSala("Mono", "Ascolta la somma di sinistra e destra, come da un telefono. Non tocca il mix", (v) => audio.inMono(v)), bAttenua = tastoSala("\u221220 dB", "Abbassa l'ascolto di 20 dB. Non tocca il mix", (v) => audio.attenua(v));
   function mostraAudio() {
     const attivo = audio.suona || audio.vuole;
     svuota(bSuona, ...pulsante(audio.suona ? "Ferma" : audio.vuole ? "Carico" : "Ascolta", null, { icona: attivo ? "ferma" : "suona" }).childNodes);
     nota.title = audio.carica ? "" : "Limiter, volume finale e abbinamento ci sono nella resa, non nell'anteprima";
+    nota.classList.toggle("quieta", !audio.carica);
     nota.textContent = audio.carica ? `Carico le tracce: ${audio.caricate} di ${audio.daCaricare}` : "Anteprima senza limiter";
     ora.textContent = tempo(audio.posizione(), true);
     if (attivo) gira(); else { disegnaVivi(); }
@@ -172,17 +177,32 @@ export async function apri([id, versioneId]) {
   // ================================================================ misuratori e fotogrammi
   const misuratori = [], vivi = new Set();              // vivi: grafici del dettaglio da ridisegnare mentre suona
   let giro = 0, conta = 0;
-  const lufsVivo = h("strong", null, "n.d."), piccoVivo = h("span", null, "Picco n.d.");
-  let piccoMax = 0;
+  const lufsVivo = h("strong", null, "n.d."), interoVivo = h("span", { title: "Volume percepito da quando hai premuto Ascolta" }, "Intero n.d."), piccoVivo = h("span", null, "Picco n.d.");
+  const correla = h("div", { class: "correla", role: "img", title: "Correlazione fra sinistra e destra. Verso +1 il mix regge in mono, sotto lo zero in mono si svuota" }, h("span", null, "\u22121"), h("div", { class: "correla-pista" }, h("span")), h("span", null, "+1"));
+  let piccoMax = 0, corr = null, suonava = false;
+  const verde = (db) => limita((db + 60) / 66, 0, 1);      // da -60 a +6 dB, lineare
   function disegnaVivi() {
-    const v = audio.livelli;
-    for (const m of misuratori) for (let c = 0; c < 2; c++) {
-      const p = v ? v[m.i * 4 + c] : 0, db = p > 1e-4 ? 20 * Math.log10(p) : -99, q = Math.max(0, Math.min(1, (db + 60) / 66));
-      m.v[c] = q > m.v[c] ? q : Math.max(q, audio.suona ? m.v[c] - 0.012 : 0);
-      m.barre[c].style.setProperty("--p", m.v[c].toFixed(3));
+    const v = audio.livelli, adesso = performance.now();
+    if (audio.suona && !suonava) piccoMax = 0;
+    suonava = audio.suona;
+    for (const m of misuratori) {
+      for (let c = 0; c < 2; c++) {
+        const p = v ? v[m.i * 4 + c] : 0, q = verde(p > 1e-4 ? 20 * Math.log10(p) : -99);
+        m.v[c] = q > m.v[c] ? q : Math.max(q, audio.suona ? m.v[c] - 0.012 : 0);
+        scriviP(m.barre[c], m.v[c]);
+        // il picco resta fermo un secondo e mezzo, poi scende
+        if (q >= m.t[c]) { m.t[c] = q; m.da[c] = adesso; } else if (!audio.suona) m.t[c] = 0; else if (adesso - m.da[c] > 1500) m.t[c] = Math.max(q, m.t[c] - 0.01);
+        scriviP(m.fermi[c], m.t[c]);
+        m.fermi[c].classList.toggle("oltre", m.t[c] > 60 / 66);
+      }
+      if (m.gr) { const r = audio.catenaDi(m.chi)?.riduzioni.compressore, x = r && adesso - r.quando < 200 ? Math.min(1, r.riduzione / 20) : 0; m.r = x > m.r ? x : m.r + (x - m.r) * 0.18; scriviP(m.gr, m.r < 0.004 ? 0 : m.r); }
     }
+    if (ponte.w) ponte.fai();
+    if (v) { const x = v[(brano.tracce.length + BUS.length + 1) * 4]; corr = corr === null ? x : corr + (x - corr) * 0.08; } else corr = null;
+    if (conta % 6 === 0 || !v) { correla.classList.toggle("vuota", corr === null); correla.classList.toggle("male", corr !== null && corr < 0); correla.style.setProperty("--p", (((corr ?? 1) + 1) / 2).toFixed(3)); correla.setAttribute("aria-label", corr === null ? "Correlazione: non disponibile" : `Correlazione: ${numero(corr)}`); }
     if (v && ++conta % 12 === 0) {
       const n = (brano.tracce.length + BUS.length) * 4;
+      interoVivo.textContent = `Intero ${numero(audio.volumeIntero())}`;
       piccoMax = Math.max(piccoMax * 0.97, v[n], v[n + 1]);
       lufsVivo.textContent = numero(audio.volumeBreve());
       piccoVivo.textContent = `Picco ${numero(piccoMax > 1e-4 ? 20 * Math.log10(piccoMax) : null)} dB`;
@@ -194,6 +214,22 @@ export async function apri([id, versioneId]) {
     cancelAnimationFrame(giro);
     giro = requestAnimationFrame(() => { ora.textContent = tempo(audio.posizione(), true); onda.tela.chiedi(); disegnaVivi(); if (audio.suona || audio.vuole) gira(); });
   }
+
+  const scriviP = (el, x) => { const t = x.toFixed(3); if (el._p !== t) el.style.setProperty("--p", el._p = t); };
+  /** Tutti i canali in una riga, per gli schermi dove le strisce non ci stanno: barra = livello, riga bianca = fader. Un tocco porta al canale. */
+  const ponte = new Tela((c, w, alto, k) => {
+    const o = ordine(), l = w / o.length;
+    o.forEach((chi, i) => {
+      const x = i * l, b = Math.min(14, l - 8), xb = x + (l - b) / 2, m = misuratori.find((q) => q.chi === chi), p = m ? Math.max(...m.v) : 0;
+      if (chi === scelto) { c.fillStyle = k.griglia; c.fillRect(x, 0, l, alto); c.fillStyle = k.accento; c.fillRect(x + 2, alto - 3, l - 4, 3); }
+      const su = 4, giu = alto - 7, h0 = giu - su;
+      c.fillStyle = k.griglia; c.fillRect(xb, su, b, h0);
+      for (const [da, a, col] of [[0, 42 / 66, k.accento], [42 / 66, 60 / 66, k.giallo], [60 / 66, 1, k.rosso]]) if (p > da) { const q = Math.min(p, a); c.fillStyle = col; c.fillRect(xb, giu - q * h0, b, (q - da) * h0); }
+      const t = tracciaDi(chi), via = t ? ["tracce", t.id, "gain_db"] : BUS.includes(chi) ? ["bus", chi, "gain_db"] : chi === "master" ? null : [chi, "livello_db"];
+      if (via) { const y = giu - faderPosizione(stato.leggi(via) ?? 0, 12) * h0; c.fillStyle = t && !audio.udibile(t.id) ? k.segno2 : k.segno; c.fillRect(x + 3, Math.round(y) - 1, l - 6, 2); }
+    });
+  }, { class: "ponte", "aria-hidden": "true" });
+  ponte.el.addEventListener("click", (e) => { const o = ordine(); scegli(o[limita(Math.floor(e.offsetX / ponte.w * o.length), 0, o.length - 1)]); });
 
   // ================================================================ canali
   const canali = h("div", { class: "canali", role: "group", "aria-label": "Canali", su: { click: (e) => {
@@ -208,9 +244,13 @@ export async function apri([id, versioneId]) {
     fissi.segui(via, (t) => { quali.forEach(([, , f], i) => el.children[i].classList.toggle("su", !!f(t))); el.setAttribute("aria-label", `Accesi: ${quali.filter(([, , f]) => f(t)).map(([, n]) => n).join(", ") || "niente"}`); el.setAttribute("role", "img"); });
     return el;
   };
-  const livello = (i) => { const barre = [h("span"), h("span")]; misuratori.push({ i, barre, v: [0, 0] }); return h("div", { class: "livelli", "aria-hidden": "true" }, barre.map((b) => h("div", { class: "livello" }, b))); };
+  const livello = (i, chi) => {
+    const barre = [h("span"), h("span")], fermi = [h("i"), h("i")], gr = h("span");
+    misuratori.push({ i, chi, barre, fermi, gr, v: [0, 0], t: [0, 0], da: [0, 0], r: 0 });
+    return h("div", { class: "livelli", "aria-hidden": "true" }, barre.map((b, c) => h("div", { class: "livello" }, b, fermi[c])), h("div", { class: "gr-striscia", title: "Quanto sta togliendo il compressore" }, gr));
+  };
   const corsa = (f, m) => h("div", { class: "corsa" }, f.tacche, f.el, m ?? h("span"));
-  const nomeCanale = (chi, testo) => h("button", { type: "button", class: "nome-canale", title: `Apri ${testo}`, su: { click: () => scegli(chi) } }, testo.replace(/ \(da .*\)$/, ""));
+  const nomeCanale = (chi, testo) => h("button", { type: "button", class: "nome-canale", title: `Apri ${testo}`, su: { click: () => { scegli(chi); mostraVista("canale"); } } }, h("span", null, testo.replace(/ \(da .*\)$/, "")));
   function costruisciCanali() {
     const dove = canali.scrollLeft;
     fissi.pulisci(); misuratori.length = 0;
@@ -218,16 +258,16 @@ export async function apri([id, versioneId]) {
     svuota(canali, brano.tracce.map((t, i) => {
       const via = ["tracce", t.id], f = fissi.fader([...via, "gain_db"], t.nome);
       return h("div", { class: "canale", stile: { "--tinta": tintaDi(t.ruolo) }, dati: { chi: t.id }, role: "group", "aria-label": t.nome }, spie(via), fissi.manopola([...via, "pan"], { chi: t.nome, piccola: true }),
-        h("div", { class: "tasti" }, fissi.interruttore([...via, "mute"], "M", { chi: t.nome, titolo: "Muto", classe: "muto" }), fissi.interruttore([...via, "solo"], "S", { chi: t.nome, titolo: "Solo", classe: "solo-t" }), fissi.interruttore([...via, "inverti_fase"], "Ø", { chi: t.nome, titolo: "Inverti fase" })),
-        corsa(f, livello(i)), f.casella, nomeCanale(t.id, t.nome));
+        h("div", { class: "tasti" }, fissi.interruttore([...via, "mute"], "M", { chi: t.nome, titolo: "Muto", classe: "muto" }), fissi.interruttore([...via, "solo"], "S", { chi: t.nome, titolo: "Solo", classe: "solo-t" }), fissi.interruttore([...via, "inverti_fase"], "Ø", { chi: t.nome, titolo: "Inverti fase", classe: "fase" })),
+        corsa(f, livello(i, t.id)), f.casella, nomeCanale(t.id, t.nome));
     }), BUS.map((b, i) => {
       const f = fissi.fader(["bus", b, "gain_db"], `Bus ${NOMI_BUS[b].toLowerCase()}`);
-      return h("div", { class: `canale gruppo-b ${i ? "" : "primo-b"}`, dati: { chi: b }, role: "group", "aria-label": `Bus ${NOMI_BUS[b].toLowerCase()}` }, spie(["bus", b], SPIE.slice(2)), h("span"), h("span"), corsa(f, livello(n + i)), f.casella, nomeCanale(b, NOMI_BUS[b]));
+      return h("div", { class: `canale gruppo-b ${i ? "" : "primo-b"}`, dati: { chi: b }, role: "group", "aria-label": `Bus ${NOMI_BUS[b].toLowerCase()}` }, spie(["bus", b], SPIE.slice(2)), h("span"), h("span"), corsa(f, livello(n + i, b)), f.casella, nomeCanale(b, NOMI_BUS[b]));
     }), ["riverbero", "eco"].map((b) => {
       const f = fissi.fader([b, "livello_db"], NOMI_BUS[b]);
       return h("div", { class: "canale gruppo-b", dati: { chi: b }, role: "group", "aria-label": NOMI_BUS[b] }, h("span"), h("span"), h("div", { class: "tasti" }, acceso([b, "attivo"], NOMI_BUS[b], fissi)), corsa(f), f.casella, nomeCanale(b, NOMI_BUS[b]));
-    }), h("div", { class: "canale gruppo-b master", dati: { chi: "master" }, role: "group", "aria-label": "Master" }, spie(["master"], SPIE.slice(2)), h("div", { class: "uscita", title: "Volume percepito degli ultimi 3 secondi" }, lufsVivo, "LUFS, 3 s", h("br"), piccoVivo),
-      h("div", { class: "corsa" }, h("div", { class: "tacche", "aria-hidden": "true" }, [0, -12, -24, -40].map((x) => h("span", { stile: { "--p": (x + 60) / 66 } }, String(Math.abs(x))))), livello(n + BUS.length)), h("span", { class: "piccolo" }, "Uscita"), nomeCanale("master", "Master")));
+    }), h("div", { class: "canale gruppo-b master", dati: { chi: "master" }, role: "group", "aria-label": "Master" }, spie(["master"], SPIE.slice(2)), h("div", { class: "uscita", title: "Volume percepito degli ultimi 3 secondi" }, lufsVivo, h("span", null, "LUFS, 3 s"), interoVivo, piccoVivo),
+      h("div", { class: "corsa" }, h("div", { class: "tacche", "aria-hidden": "true" }, [0, -12, -24, -40].map((x) => h("span", { stile: { "--p": (x + 60) / 66 } }, String(Math.abs(x))))), livello(n + BUS.length, "master")), correla, nomeCanale("master", "Master")));
     canali.scrollLeft = dove;
     segnaScelto(); zitti();
   }
@@ -245,16 +285,18 @@ export async function apri([id, versioneId]) {
   // ================================================================ dettaglio
   const dettaglio = h("section", { class: "dettaglio", "aria-label": "Canale scelto" });
   let bandaScelta = 0, daButtare = [];
+  const stretto = STRETTO, aperta = { canale: stretto.matches ? "eq" : "dinamica", master: "uscita" }, genere = () => (scelto === "master" ? "master" : "canale");
+  stretto.addEventListener("change", mostraScheda);
   function acceso(via, chi, l = legami) {
     const b = h("button", { type: "button", class: "tasto acceso", su: { click: () => stato.imposta(via, !stato.leggi(via), `${chi}, acceso`) } });
     l.segui(via, (v) => { b.textContent = v ? "Sì" : "No"; b.setAttribute("aria-pressed", String(v)); b.setAttribute("aria-label", `${chi}: ${v ? "acceso" : "spento"}`); });
     return b;
   }
   /** Processore con interruttore, comandi e, se serve, scelte nella testata. */
-  function modulo(titolo, via, chi, colore, campi, { testa, davanti, largo, gr } = {}) {
+  function modulo(titolo, via, chi, colore, campi, { testa, davanti, largo, gr, parte = "dinamica" } = {}) {
     const nome = `${chi}, ${titolo.toLowerCase()}`, misura = gr && riduzione(gr, () => audio.catenaDi(scelto));
     if (misura) vivi.add(misura.passo);
-    const el = h("section", { class: `modulo-fx ${largo ? "largo" : ""}` }, h("header", null, acceso([...via, "attivo"], nome), h("h3", null, titolo), testa, misura?.el),
+    const el = h("section", { class: `modulo-fx ${largo ? "largo" : ""}`, dati: { parte } }, h("header", null, acceso([...via, "attivo"], nome), h("h3", null, titolo), testa, misura?.el),
       h("div", { class: "comandi" }, davanti, campi.map(([k, n]) => legami.manopola([...via, k], { nome: n, chi: nome, colore }))));
     legami.segui([...via, "attivo"], (v) => el.classList.toggle("spento", !v));
     return el;
@@ -279,13 +321,13 @@ export async function apri([id, versioneId]) {
         pulsante("Aggiungi una banda", () => g.aggiungi(), { icona: "piu", solo: true, tipo: "piatto", disabled: eq.length >= 8 }));
       interni.pulisci();
       svuota(banda, b ? [acceso([...v, "attivo"], nome, interni), interni.scelta([...v, "tipo"], Object.entries(TIPI_EQ), `${nome}, tipo`), interni.manopola([...v, "freq"], { chi: nome, colore: "blu" }), !notch && interni.manopola([...v, "gain_db"], { chi: nome, colore: "blu" }),
-        interni.manopola([...v, "q"], { chi: nome, colore: "blu" }), pulsante("Togli", () => g.togli(g.banda), { tipo: "piatto" })] : h("p", { class: "piccolo" }, "Nessuna banda. Doppio clic sul grafico, o il tasto più, per aggiungerne una."));
+        interni.manopola([...v, "q"], { chi: nome, colore: "blu" }), pulsante("Togli", () => g.togli(g.banda), { tipo: "piatto" })] : h("p", { class: "piccolo" }, "Nessuna banda. Il tasto più ne aggiunge una, o due tocchi sul grafico dove serve."));
     }
     mostraBanda();
     legami.segui(via, () => { const eq = stato.leggi([...via, "eq"]); if (g.banda >= eq.length && eq.length) g.banda = eq.length - 1; g.aggiorna(); if (forma !== `${eq.length}/${g.banda}/${eq[g.banda]?.tipo === "notch"}`) mostraBanda(); else interni.aggiorna(); });
     let n = 0;
     vivi.add(() => { if (n++ % 2 === 0) g.tela.fai(); });
-    return h("section", { class: "modulo-eq" }, h("header", null, h("h3", null, "Equalizzatore"), numeri), g.el, banda);
+    return h("section", { class: "modulo-eq", dati: { parte: "eq" } }, h("header", null, h("h3", null, "Equalizzatore"), numeri), g.el, banda);
   }
 
   function costruisciDettaglio() {
@@ -295,31 +337,64 @@ export async function apri([id, versioneId]) {
     if (scelto === "parole") return paginaParole();
     const nome = t?.nome ?? (b ? `Bus ${NOMI_BUS[scelto].toLowerCase()}` : NOMI_BUS[scelto]), via = t ? ["tracce", t.id] : b ? ["bus", scelto] : [scelto];
     const incolla = pulsante("Incolla", () => incollaQui(), { disabled: !copiate });
-    const testa = h("header", null, h("h2", t ? { stile: { "--tinta": tintaDi(t.ruolo) } } : null, nome),
+    const note = () => [t?.dettagli && h("span", { class: "piccolo misure-canale" }, `${numero(t.dettagli.lufs)} LUFS, picco ${numero(t.dettagli.picco_db)} dB`, t.dettagli.sottrazione && `. ${t.dettagli.sottrazione.testo}`, notaSeparazione(t) && `. ${notaSeparazione(t)}`),
+      t && notaAllineamento(t) && h("span", { class: "piccolo allineata", title: notaAllineamento(t) }, notaAllineamento(t))];
+    const passa = (d, nome, i) => { const o = ordine(), n = o[o.indexOf(scelto) + d]; const b = pulsante(nome, () => scegli(n), { icona: i, solo: true, tipo: "piatto", disabled: n === undefined }); b.classList.add("solo-stretto"); return b; };
+    const testa = h("header", null, passa(-1, "Canale prima", "indietro"), h("h2", t ? { stile: { "--tinta": tintaDi(t.ruolo) } } : null, h("span", { title: nome }, nome)), passa(1, "Canale dopo", "avanti"),
       t && scelta(Object.entries(sc.ruoli).map(([k, r]) => [k, r.nome]), t.ruolo, conCura(async () => { const s = testa.querySelector("select"); await cambia(`/tracce/${t.id}`, { ruolo: s.value }); t.ruolo = s.value; canali.querySelector(`[data-chi="${t.id}"]`)?.style.setProperty("--tinta", tintaDi(t.ruolo)); onda.chiedi(); costruisciDettaglio(); }), { "aria-label": `${nome}, ruolo` }),
       (t || b || scelto === "master") && [pulsante("Copia", () => copiaDaQui(), { title: "Copia il trattamento di questo canale (tasto C)" }), incolla],
       pulsante("Ripristina", () => ripristina(), { title: "Rimette i valori di partenza del canale" }),
       t && pulsante("Lavorazioni", (e) => menuTraccia(e.currentTarget, t)),
-      t?.dettagli && h("span", { class: "piccolo" }, `${numero(t.dettagli.lufs)} LUFS, picco ${numero(t.dettagli.picco_db)} dB`, t.dettagli.sottrazione && `. ${t.dettagli.sottrazione.testo}`, notaSeparazione(t) && `. ${notaSeparazione(t)}`),
-      t && notaAllineamento(t) && h("span", { class: "piccolo allineata", title: notaAllineamento(t) }, notaAllineamento(t)));
+      altroCanale(t, () => testa.querySelector("select")), note());
+    for (const x of testa.children) if (!x.matches("h2, .solo-stretto")) x.classList.add("solo-largo");
     if (scelto === "riverbero") return svuota(dettaglio, testa, h("div", { class: "comandi modulo-fx" }, h("div", { class: "comandi" }, acceso(["riverbero", "attivo"], nome), legami.scelta(["riverbero", "tipo"], [["stanza", "Stanza"], ["sala", "Sala"], ["piastra", "Piastra"]], "Riverbero, tipo"),
       ["decadimento_s", "predelay_ms", "smorzamento_hz", "hpf_hz", "livello_db"].map((k) => legami.manopola([scelto, k], { chi: nome, colore: "verde", nome: { predelay_ms: "Attesa", smorzamento_hz: "Smorza" }[k] })))), mandateDi("riverbero_db", "riverbero"));
     if (scelto === "eco") return svuota(dettaglio, testa, h("div", { class: "comandi modulo-fx" }, h("div", { class: "comandi" }, acceso(["eco", "attivo"], nome), legami.interruttore(["eco", "pingpong"], "Destra e sinistra", { chi: nome }),
       ["tempo_ms", "ripetizioni", "lpf_hz", "livello_db"].map((k) => legami.manopola([scelto, k], { chi: nome, colore: "verde" })))), mandateDi("eco_db", "eco"));
     const destra = h("div", { class: "colonna" });
     if (t) destra.append(compressore(via, nome),
-      h("section", { class: "modulo-fx" }, h("header", null, h("h3", null, "Ingresso"), legami.scelta([...via, "bus"], ["voci", "batteria", "strumenti", "master"].map((x) => [x, `Verso ${NOMI_BUS[x].toLowerCase()}`]), `${nome}, uscita`)),
-        h("div", { class: "comandi" }, legami.manopola([...via, "ritardo_ms"], { chi: nome }), t.canali > 1 && legami.manopola([...via, "larghezza"], { chi: nome }))),
-      ...[["hpf", "Taglia bassi"], ["lpf", "Taglia alti"]].map(([k, n]) => modulo(n, [...via, k], nome, "blu", [["freq"]], { testa: legami.scelta([...via, k, "pendenza"], [[12, "12 dB"], [24, "24 dB"]], `${nome}, ${n.toLowerCase()}, pendenza`) })),
-      h("section", { class: "modulo-fx" }, h("header", null, h("h3", null, "Mandate")), h("div", { class: "comandi" }, legami.manopola([...via, "mandate", "riverbero_db"], { chi: nome, colore: "verde" }), legami.manopola([...via, "mandate", "eco_db"], { chi: nome, colore: "verde" }))),
-      modulo("Gate", [...via, "gate"], nome, "rosso", [["soglia_db"], ["riduzione_db"], ["attacco_ms"], ["tenuta_ms"], ["rilascio_ms"]], { gr: "gate" }),
+      h("section", { class: "modulo-fx", dati: { parte: "ingresso" } }, h("header", null, h("h3", null, "Ingresso"), legami.scelta([...via, "bus"], ["voci", "batteria", "strumenti", "master"].map((x) => [x, `Verso ${NOMI_BUS[x].toLowerCase()}`]), `${nome}, uscita`)),
+        h("div", { class: "comandi" }, legami.manopola([...via, "ritardo_ms"], { chi: nome }), t.canali > 1 && legami.manopola([...via, "larghezza"], { chi: nome }), h("div", { class: "con-nome" }, h("span", { class: "nome", "aria-hidden": "true" }, "Fase"), legami.interruttore([...via, "inverti_fase"], "Ø", { chi: nome, titolo: "Inverti fase", classe: "acceso" })))),
+      ...[["hpf", "Taglia bassi"], ["lpf", "Taglia alti"]].map(([k, n]) => modulo(n, [...via, k], nome, "blu", [["freq"]], { testa: legami.scelta([...via, k, "pendenza"], [[12, "12 dB"], [24, "24 dB"]], `${nome}, ${n.toLowerCase()}, pendenza`), parte: "ingresso" })),
+      h("section", { class: "modulo-fx", dati: { parte: "mandate" } }, h("header", null, h("h3", null, "Mandate")), h("div", { class: "comandi" }, legami.manopola([...via, "mandate", "riverbero_db"], { chi: nome, colore: "verde" }), legami.manopola([...via, "mandate", "eco_db"], { chi: nome, colore: "verde" }))),
+      modulo("Gate", [...via, "gate"], nome, "rosso", [["soglia_db"], ["riduzione_db"], ["attacco_ms"], ["tenuta_ms"], ["rilascio_ms"]], { gr: "gate", parte: "ingresso" }),
+      h("div", { class: "note-canale", dati: { parte: "ingresso" } }, note()),
       modulo("De-esser", [...via, "deesser"], nome, "rosso", [["freq"], ["soglia_db"], ["max_db", "Massimo"]], { gr: "deesser" }), saturazione(via, nome));
     else {
       destra.append(compressore(via, nome), saturazione(via, nome));
       if (scelto === "master") destra.append(...moduliMaster(nome));
     }
-    svuota(dettaglio, testa, h("div", { class: "moduli" }, equalizzatore(via, nome), destra));
+    const parti = [t && ["ingresso", "Ingresso", (o) => o.hpf.attivo || o.lpf.attivo || o.gate.attivo], ["eq", "EQ", (o) => o.eq.some((x) => x.attivo)], ["dinamica", "Dinamica", (o) => o.compressore.attivo || o.deesser?.attivo || o.saturazione.attivo],
+      t && ["mandate", "Mandate", (o) => o.mandate.riverbero_db > -60 || o.mandate.eco_db > -60], scelto === "master" && ["uscita", "Uscita", (o) => o.limiter.attivo || o.abbina.attivo || o.lufs !== null]].filter(Boolean);
+    const schede = h("div", { class: "schede", role: "group", "aria-label": "Parti del canale, nell'ordine del segnale" }, parti.map(([k, n, f]) => {
+      const b = h("button", { type: "button", class: "scheda", dati: { scheda: k }, su: { click: () => { aperta[genere()] = k; mostraScheda(); } } }, h("span", { class: "spia", "aria-hidden": "true" }), n);
+      legami.segui(via, (o) => { const su = !!f(o); b.classList.toggle("accesa", su); b.setAttribute("aria-label", `${n}, ${su ? "acceso" : "spento"}`); });
+      return b;
+    }));
+    svuota(dettaglio, testa, schede, h("div", { class: "moduli" }, equalizzatore(via, nome), destra));
+    mostraScheda();
     dettaglio.scrollTop = 0;
+  }
+  /** Su schermo largo l'equalizzatore sta sempre a sinistra e le schede cambiano la colonna destra; su telefono c'è una parte per volta. */
+  function mostraScheda() {
+    const ci = [...dettaglio.querySelectorAll(".scheda")].map((b) => b.dataset.scheda);
+    let s = aperta[genere()];
+    if (!ci.includes(s)) s = "dinamica";
+    if (s === "eq" && !stretto.matches) s = "dinamica";
+    dettaglio.dataset.scheda = s;
+    for (const b of dettaglio.querySelectorAll(".scheda")) b.setAttribute("aria-pressed", String(b.dataset.scheda === s));
+    dettaglio.querySelector(".moduli")?.scrollTo(0, 0);
+  }
+  function mostraVista(v) { el.dataset.vista = v; for (const b of viste.children) b.setAttribute("aria-pressed", String(b.dataset.vista === v)); }
+  const viste = h("nav", { class: "viste", "aria-label": "Parti del Banco" }, [["fader", "Fader", "fader"], ["canale", "Canale", "canale"], ["onda", "Onda", "onda"]].map(([k, n, i]) => h("button", { type: "button", dati: { vista: k }, su: { click: () => mostraVista(k) } }, icona(i), n)));
+  /** Su telefono le azioni del canale stanno in un menu. */
+  function altroCanale(t, ruolo) {
+    const b = pulsante("Azioni del canale", (e) => { const qui = e.currentTarget, tratta = !!stato.leggi(viaScelto())?.eq; menu(qui, [
+      tratta && { testo: "Copia il trattamento", fai: copiaDaQui }, tratta && { testo: "Incolla il trattamento", spento: !copiate, fai: incollaQui }, { testo: "Ripristina i valori di partenza", fai: ripristina },
+      t && { testo: "Cambia strumento", fai: conCura(async () => { const s = scelta(Object.entries(sc.ruoli).map(([k, r]) => [k, r.nome]), t.ruolo, null, { "aria-label": "Strumento" }); if (await finestra("Strumento della traccia", s, [{ testo: "Annulla", valore: null }, { testo: "Cambia", valore: true, tipo: "primo" }])) { const q = ruolo(); q.value = s.value; q.dispatchEvent(new Event("change")); } }) },
+      t && { testo: "Lavorazioni", fai: () => menuTraccia(qui, t) }].filter(Boolean)); }, { icona: "altro", solo: true, tipo: "piatto" });
+    b.classList.add("solo-stretto");
+    return b;
   }
   function mandateDi(k, nome) {
     return h("section", { class: "modulo-fx" }, h("header", null, h("h3", null, `Quanto ne manda ogni traccia`)), h("div", { class: "comandi" }, brano.tracce.map((t) => legami.manopola(["tracce", t.id, "mandate", k], { nome: t.nome.length > 10 ? `${t.nome.slice(0, 9)}…` : t.nome, chi: `${t.nome}, mandata al ${nome}`, colore: "verde" }))));
@@ -333,10 +408,10 @@ export async function apri([id, versioneId]) {
     const lufs = h("div", { class: "comandi" }), bL = h("button", { type: "button", class: "tasto acceso", su: { click: () => stato.imposta(viaL, stato.leggi(viaL) === null ? -14 : null, "Master, volume finale") } });
     let c = false;
     legami.segui(viaL, (v) => { bL.textContent = v === null ? "No" : "Sì"; bL.setAttribute("aria-pressed", String(v !== null)); bL.setAttribute("aria-label", `Porta al volume finale: ${v === null ? "no" : "sì"}`); if ((v !== null) !== c || !lufs.firstChild) { c = v !== null; const m = legami.figlio(); svuota(lufs, c ? m.manopola(viaL, { nome: "LUFS", chi: nome }) : h("p", { class: "piccolo" }, "Il volume resta com'è")); legamiLufs = m; } else legamiLufs?.aggiorna(); });
-    return [h("section", { class: "modulo-fx" }, h("header", null, h("h3", null, "Stereo")), h("div", { class: "comandi" }, legami.manopola(["master", "larghezza"], { chi: nome }), legami.manopola(["master", "mono_sotto_hz"], { chi: nome }))),
-      h("section", { class: "modulo-fx" }, h("header", null, bL, h("h3", null, "Volume finale")), lufs, h("p", { class: "piccolo" }, "Solo nella resa")),
-      h("section", { class: "modulo-fx" }, h("header", null, acceso(["master", "limiter", "attivo"], "Limiter"), h("h3", null, "Limiter")), h("div", { class: "comandi" }, legami.manopola(["master", "limiter", "tetto_db"], { nome: "Tetto", chi: "Limiter" }), legami.manopola(["master", "limiter", "rilascio_ms"], { chi: "Limiter" })), h("p", { class: "piccolo" }, "Solo nella resa")),
-      h("section", { class: "modulo-fx" }, h("header", null, bA, h("h3", null, "Abbina al riferimento")), h("div", { class: "comandi" }, sel, legami.manopola(["master", "abbina", "intensita"], { chi: nome })), h("p", { class: "piccolo" }, "Solo nella resa"))];
+    return [h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, h("h3", null, "Stereo")), h("div", { class: "comandi" }, legami.manopola(["master", "larghezza"], { chi: nome }), legami.manopola(["master", "mono_sotto_hz"], { chi: nome }))),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bL, h("h3", null, "Volume finale")), lufs, h("p", { class: "piccolo" }, "Solo nella resa")),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, acceso(["master", "limiter", "attivo"], "Limiter"), h("h3", null, "Limiter")), h("div", { class: "comandi" }, legami.manopola(["master", "limiter", "tetto_db"], { nome: "Tetto", chi: "Limiter" }), legami.manopola(["master", "limiter", "rilascio_ms"], { chi: "Limiter" })), h("p", { class: "piccolo" }, "Solo nella resa")),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bA, h("h3", null, "Abbina al riferimento")), h("div", { class: "comandi" }, sel, legami.manopola(["master", "abbina", "intensita"], { chi: nome })), h("p", { class: "piccolo" }, "Solo nella resa"))];
   }
   let legamiLufs = null;
 
@@ -503,11 +578,12 @@ export async function apri([id, versioneId]) {
   const mostraBarra = () => {
     bAnnulla.disabled = !stato.puoAnnullare; bRipeti.disabled = !stato.puoRipetere;
     bAnnulla.title = stato.puoAnnullare ? `Annulla: ${stato.prossimoAnnulla}` : "Niente da annullare"; bRipeti.title = stato.puoRipetere ? `Ripeti: ${stato.prossimoRipeti}` : "Niente da ripetere";
-    const s = stato.sporco; sporco.textContent = s ? "Non salvata" : ""; bSalva.classList.toggle("primo", s);
+    const s = stato.sporco; sporco.textContent = s ? "Non salvata" : ""; bSalva.classList.toggle("primo", s); ponte.chiedi();
   };
+  const automatico = conCura(() => lavorazioni.automix(brano, sorgenti)), aParole = () => { scegli(scelto === "parole" ? brano.tracce[0].id : "parole", false); mostraVista("canale"); };
   const barra = h("div", { class: "banco-barra" }, h("div", { class: "dove" }, h("a", { class: "pulsante piatto solo", href: `#/progetto/${brano.progetto_id}`, "aria-label": "Torna al progetto", title: "Torna al progetto" }, pulsante("", null, { icona: "indietro" }).firstChild), h("h1", { title: brano.nome }, brano.nome), sceltaV, sporco),
-    h("div", { class: "azioni" }, h("span", { class: "gruppo" }, bAnnulla, bRipeti), bSalva, pulsante("Rendi", rendi, { title: "Produce il file vero, con volume finale e limiter" }), pulsante("Mix automatico", conCura(async () => { if (await lavorazioni.automix(brano, sorgenti)) { /* le versioni arrivano dalla coda */ } })), pulsante("A parole", () => scegli(scelto === "parole" ? brano.tracce[0].id : "parole", false)),
-      pulsante("Altro", (e) => menu(e.currentTarget, [{ testo: "Confronta le versioni", fai: () => { location.hash = `#/confronto/${id}`; } }, { testo: "Versioni e file", fai: conCura(elencoVersioni) }, { testo: "Esporta", fai: () => esporta() }, null, { testo: "Scorciatoie da tastiera", fai: aiuto }]), { icona: "altro", solo: true })));
+    h("div", { class: "azioni" }, h("span", { class: "gruppo" }, bAnnulla, bRipeti), bSalva, ...[pulsante("Rendi", rendi, { title: "Produce il file vero, con volume finale e limiter" }), pulsante("Mix automatico", automatico), pulsante("A parole", aParole)].map((b) => { b.classList.add("solo-largo"); return b; }),
+      pulsante("Altro", (e) => menu(e.currentTarget, [...(stretto.matches ? [{ testo: "Rendi", fai: () => rendi() }, { testo: "Mix automatico", fai: () => automatico() }, { testo: "A parole", fai: aParole }, null] : []), { testo: "Confronta le versioni", fai: () => { location.hash = `#/confronto/${id}`; } }, { testo: "Versioni e file", fai: conCura(elencoVersioni) }, { testo: "Esporta", fai: () => esporta() }, null, { testo: "Scorciatoie da tastiera", fai: aiuto }]), { icona: "altro", solo: true })));
   const aiuto = () => finestra("Scorciatoie da tastiera", h("ul", { class: "scorciatoie" }, SCORCIATOIE.map(([k, t]) => h("li", null, h("kbd", null, k), h("span", null, t)))), undefined, { larga: true });
   const ordine = () => [...brano.tracce.map((t) => t.id), ...BUS, "riverbero", "eco", "master"];
   function tasti(e) {
@@ -557,10 +633,13 @@ export async function apri([id, versioneId]) {
   let chiuso = false;
   audio.prepara(brano.tracce, stato.radice, da, a);
   costruisciCanali(); mostraVersioni(); mostraBarra(); mostraTratto();
-  const el = h("div", { class: "banco" }, barra, h("div", { class: "banco-onda" }, onda.el, h("div", { class: "trasporto" }, bSuona, ora, h("span", { class: "gruppo" }, h("span", { class: "piccolo" }, "In ciclo da"), cDa, h("span", { class: "piccolo" }, "a"), cA), bDisegna, bAuto, nota,
-    onda.comandi(), h("label", { class: "ascolto" }, "Ascolto", volume))), dettaglio, canali);
+  const zoom = onda.comandi();
+  for (const x of [bDisegna, bAuto, nota, zoom]) x.classList.add("del-tratto");
+  const el = h("div", { class: "banco" }, barra, ponte.el, h("div", { class: "banco-onda" }, onda.el), h("div", { class: "trasporto" }, bSuona, ora, h("span", { class: "gruppo del-tratto" }, h("span", { class: "piccolo" }, "In ciclo da"), cDa, h("span", { class: "piccolo" }, "a"), cA), bDisegna, bAuto, nota,
+    zoom, h("div", { class: "sala" }, h("label", { class: "ascolto" }, "Ascolto", volume), bMono, bAttenua)), dettaglio, canali, viste);
+  mostraVista("fader");
   mostraAudio();
   return { titolo: brano.nome, el, annuncia, sporco: () => { stato.finisci(); return stato.sporco; }, salva: () => salva(), butta: buttaBozza, indirizzo: () => `banco/${id}/${versione.id}`,
     pronta() { document.body.classList.add("con-banco"); scegli(scelto); offriBozza().catch(avvisaErrore); }, stato, audio,
-    chiudi() { chiuso = true; clearTimeout(attesaBozza); document.removeEventListener("keydown", tasti); cancelAnimationFrame(giro); audio.chiudi(); onda.butta(); for (const g of daButtare) g.butta(); } };
+    chiudi() { chiuso = true; clearTimeout(attesaBozza); document.removeEventListener("keydown", tasti); cancelAnimationFrame(giro); audio.chiudi(); onda.butta(); ponte.butta(); stretto.removeEventListener("change", mostraScheda); for (const g of daButtare) g.butta(); } };
 }

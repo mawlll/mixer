@@ -177,7 +177,20 @@ export class Curva {
     c.beginPath(); s.forEach(([, r], i) => c.lineTo(x0 + i * dx, limita(r / 20 * a, 0.75, a))); c.strokeStyle = k.rosso; c.lineWidth = 1.5; c.stroke();
   }
   #disegna(c, w, a, k) {
-    if (this.storia) { if (this.storia.length > 1) this.#scorri(c, w, a, k); w = a; }
+    if (this.storia) {
+      // a sinistra la curva, in un quadrato; a destra il tempo che scorre, con la stessa scala dei livelli
+      const q = a + 8;
+      if (w > q + 40) {
+        c.save(); c.translate(q, 0); c.beginPath(); c.rect(0, 0, w - q, a); c.clip();
+        c.strokeStyle = k.griglia; c.lineWidth = 1; c.beginPath();
+        for (const d of [-20, -40]) { const y = Math.round(-d / 60 * a) + 0.5; c.moveTo(0, y); c.lineTo(w - q, y); }
+        c.moveTo(0.5, 0); c.lineTo(0.5, a); c.stroke();
+        if (this.storia.length > 1) this.#scorri(c, w - q, a, k);
+        c.fillStyle = k.segno2; c.textBaseline = "alphabetic"; for (const d of [-20, -40]) c.fillText(String(d).replace("-", "\u2212"), 5, -d / 60 * a - 3);
+        c.restore();
+      }
+      w = a;
+    }
     const p = this.leggi(), min = this.tipo === "gate" ? -90 : -60, x = (d) => (d - min) / -min * w, y = (d) => a - (d - min) / -min * a;
     if (!p) return;
     c.strokeStyle = k.griglia; c.lineWidth = 1; c.beginPath();

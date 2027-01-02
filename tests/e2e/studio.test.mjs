@@ -297,6 +297,47 @@ test("progetto: caricamento a pezzi con ripresa, dal disco, cestino e ritorno; t
   puliti(p); await p.context().close();
 });
 
+test("banco: mono e -20 dB toccano solo l'ascolto, correlazione e volume intero sono misurati", PIANI, async () => {
+  const p = await pagina(b); await banco(p); await suona(p);
+  /** Quanto sinistra e destra differiscono, e quanto è forte, proprio prima delle casse (dB). */
+  const casse = () => p.evaluate(async () => {
+    // la differenza si fa dentro il grafo: leggere i due lati uno dopo l'altro li prende sfasati di un blocco
+    const a = window.__audio, c = a.ctx, due = new GainNode(c, { channelCount: 2, channelCountMode: "explicit" }), s = c.createChannelSplitter(2), meno = new GainNode(c, { gain: -1 });
+    const [scarto, forte] = [0, 1].map(() => new AnalyserNode(c, { fftSize: 32768 }));
+    due.connect(s); s.connect(forte, 0); s.connect(scarto, 0); s.connect(meno, 1); meno.connect(scarto); a.ascolto.connect(due);
+    const q = [0, 0];                                 // tre finestre di fila: il suono finto va e viene ogni due secondi
+    for (let k = 0; k < 3; k++) { await new Promise((f) => setTimeout(f, 683)); [scarto, forte].forEach((x, i) => { const v = new Float32Array(32768); x.getFloatTimeDomainData(v); for (const y of v) q[i] += y * y; }); }
+    a.ascolto.disconnect(due);
+    const [d, f] = q.map((x) => 10 * Math.log10(x / 98304 + 1e-14));
+    return { scarto: d, forte: f };
+  });
+  const canale = () => p.evaluate(() => { const v = window.__audio.livelli; return v[v.length - 2]; }), foto = () => p.evaluate(() => JSON.stringify(window.__stato.radice)), prima = await foto();
+  const a = await casse(); assert.ok(a.scarto > -60, `stereo: ${a.scarto}`);
+  await p.click('.sala >> text="Mono"'); await p.waitForTimeout(300); const m = await casse(); assert.ok(m.scarto < -110, `mono: ${m.scarto}`); assert.ok(m.forte > -60, "in mono si sente");
+  await p.click('.sala >> text="Mono"'); await p.click(".sala .tasto:last-child"); await p.waitForTimeout(300); const d = await casse();
+  assert.ok(Math.abs(d.forte - a.forte + 20) < 1.5, `attenuato: ${d.forte} contro ${a.forte}`); assert.ok(d.scarto > -90, "tornato stereo");
+  const c = await canale(); assert.ok(c > 0 && c <= 1.0001, `correlazione ${c}`); assert.equal(await foto(), prima, "il mix non cambia");
+  // una traccia coi due lati uguali sta a +1
+  await p.evaluate(() => { const t = [...document.querySelectorAll(".canale")].find((x) => x.getAttribute("aria-label") === "Basso"); t.querySelector(".solo-t").click(); }); await p.waitForTimeout(800);
+  assert.ok(await canale() > 0.999, `basso: ${await canale()}`);
+  const i = await p.evaluate(() => [window.__audio.volumeIntero(), window.__audio.volumeBreve()]); assert.ok(i[0] > -60 && i[0] < 0 && i[1] < 0, String(i));
+  puliti(p); await p.context().close();
+});
+
+test("banco su telefono, in piedi e di traverso: una parte per volta, tutto dentro lo schermo", PIANI, async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    const p = await pagina(b, { viewport, hasTouch: true, isMobile: true }); await banco(p);
+    const dentro = () => p.evaluate(() => [...document.querySelectorAll(".banco > *, .canale.scelto > *, .schede > *")].filter((e) => { const r = e.getBoundingClientRect(); return e.checkVisibility() && r.width && (r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1); }).map((e) => e.className));
+    assert.equal(await p.locator(".canali").isVisible(), true); assert.equal(await p.locator(".dettaglio").isVisible(), false); assert.deepEqual(await dentro(), []);
+    await p.locator(".canale .nome-canale").nth(1).tap(); await p.locator(".quadrante.eq").waitFor(); assert.equal(await p.locator(".canale:visible").count(), 1); assert.deepEqual(await dentro(), []);
+    for (const [s, t] of [["ingresso", "Gate"], ["dinamica", "Compressore"], ["mandate", "Mandate"]]) { await p.tap(`.scheda[data-scheda=${s}]`); await p.locator(`.dettaglio h3 >> text="${t}"`).waitFor(); assert.equal(await p.locator(".quadrante.eq").isVisible(), false); }
+    const prima = await p.textContent(".dettaglio h2"); await p.tap('[aria-label="Canale dopo"]'); assert.notEqual(await p.textContent(".dettaglio h2"), prima);
+    if (viewport.height > 600) { const r = await p.locator(".ponte").boundingBox(); await p.touchscreen.tap(r.x + r.width - 8, r.y + 20); await p.locator('.dettaglio h3 >> text="Limiter"').waitFor(); }
+    await p.tap(".viste [data-vista=onda]"); await p.locator(".banco-onda canvas").waitFor(); assert.equal(await p.locator('text="Disegna il volume"').isVisible(), true); assert.deepEqual(await dentro(), []);
+    puliti(p); await p.context().close();
+  }
+});
+
 test("cambi rapidi di pagina e clic sul fondo della striscia", async () => {
   const p = await pagina(b); await p.vai("");
   // la pagina superata non deve coprire quella nuova col suo avviso d'attesa
