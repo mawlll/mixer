@@ -21,7 +21,7 @@ from starlette.responses import FileResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from comune import archivio
+from comune import archivio, copie
 from comune.errori import ErroreSchema, ErroreUtente
 
 from . import rotte
@@ -55,11 +55,12 @@ async def _pulisci() -> None:
         try:
             if n := await in_filo(archivio.caricamenti_scaduti):
                 registro.info("caricamenti abbandonati tolti: %d", n)
+            await in_filo(copie.giornaliera)
             if n := await in_filo(archivio.convertiti_scaduti):
                 registro.info("file convertiti vecchi tolti: %d", n)
         except Exception:
-            registro.exception("pulizia dei caricamenti non riuscita")
-        await asyncio.sleep(6 * 3600)
+            registro.exception("pulizia o copia non riuscita")
+        await asyncio.sleep(3600)
 
 
 async def _errore_utente(request: Request, e: ErroreUtente) -> Response:

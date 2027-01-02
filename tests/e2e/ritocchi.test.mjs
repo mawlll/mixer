@@ -170,3 +170,37 @@ test("eventi: dopo una risposta 502 la pagina si ricollega da sola", async () =>
   assert.deepEqual((await p.evaluate(() => window.__visti)).filter((x) => vecchi.includes(x)), [], "i lavori di prima non si ripetono");
   await p.context().close();
 });
+
+test("Gruppi muti e soli, comando del compressore, banda che si muove, dissolvenze, ascolto finale", async () => {
+  const p = await pagina(b); await banco(p);
+  const gruppo = p.locator('.canale[data-chi="batteria"]'), zitte = () => p.locator(".canale.zitto").count(), prima = await zitte();
+  await gruppo.getByText("M", { exact: true }).click();
+  assert.equal(await leggi(p, ["bus", "batteria", "mute"]), true); assert.ok(await zitte() > prima, "il gruppo muto si vede");
+  await gruppo.getByText("M", { exact: true }).click(); assert.equal(await zitte(), prima);
+  const id = await p.locator(".canale").first().getAttribute("data-chi");
+  await p.locator(`.canale[data-chi="${id}"] .nome-canale`).click();
+  const comando = p.locator('select[aria-label*="chi comanda"]'); await comando.selectOption({ index: 1 });
+  const chi = await leggi(p, ["tracce", id, "compressore", "comando_id"]); assert.ok(Number.isInteger(chi) && String(chi) !== id, String(chi));
+  await p.click(".suona"); await p.waitForTimeout(1500);
+  const finale = p.locator(".sala").getByText("Finale", { exact: true }), acceso = () => finale.getAttribute("aria-pressed");
+  assert.equal(await acceso(), "true", "di partenza si sente come il file"); await finale.click(); assert.equal(await acceso(), "false"); await finale.click();
+  await metti(p, ["master", "dissolvenza", "fine_s"], 4); await metti(p, ["master", "limiter", "bande"], 3);
+  await metti(p, ["tracce", id, "eq"], [{ attivo: true, tipo: "campana", freq: 400, gain_db: 0, q: 1, din_db: -6, soglia_db: -30 }]);
+  await p.waitForTimeout(700); await p.click(".suona");
+  const r = await api(`/brani/${brano}/versioni`, "POST", { nome: "Tutto nuovo", parametri: await p.evaluate(() => structuredClone(window.__stato.radice)) }), q = (await api(`/versioni/${r.id}`)).parametri;
+  assert.equal(q.master.dissolvenza.fine_s, 4); assert.equal(q.master.limiter.bande, 3); assert.equal(q.tracce[id].eq[0].din_db, -6); assert.equal(q.tracce[id].compressore.comando_id, chi);
+  puliti(p);
+});
+
+test("Una resa fatta prima della 1.4, con «abbina» acceso e senza la sua curva, non decide il volume dell'ascolto", async () => {
+  const v = (await api(`/brani/${brano}/versioni`)).find((x) => x.rese.length), giri = [];
+  for (const [attivo, curva] of [[true, null], [false, null], [true, { freq: [20, 20000], db: [0, 0], livello_db: 0, intensita: 0.5 }]]) {
+    const p = await pagina(b);
+    await p.route(`**/api/brani/${brano}/versioni`, async (r) => { const x = await r.fetch(), j = await x.json(); for (const y of j) y.rese = y.rese.map((z) => ({ ...z, misure: { ...z.misure, guadagno_db: 7.7, abbina: curva } })); await r.fulfill({ json: j }); });
+    await p.route("**/api/versioni/*", async (r) => { const x = await r.fetch(), j = await x.json(); j.parametri.master.abbina = { ...j.parametri.master.abbina, attivo, riferimento_id: 1 }; await r.fulfill({ json: j }); });
+    await p.vai(`banco/${brano}/${v.id}`); await p.waitForSelector(".canale"); await p.click(".suona"); await p.waitForTimeout(1500);
+    await p.locator('.canale[data-chi="master"] .nome-canale').click(); await p.waitForTimeout(600);
+    giri.push(/7,7 dB, dalla resa/.test(await p.locator("main").textContent())); puliti(p); await p.context().close();
+  }
+  assert.deepEqual(giri, [false, true, true]);
+});

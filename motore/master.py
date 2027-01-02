@@ -1,7 +1,7 @@
 """Master: catena finale, abbinamento al riferimento, volume percepito e limiter a picco vero. In più, le misure.
 
 LUFS secondo ITU-R BS.1770 (finestre di 400 ms, soglie -70 e -10), LRA secondo EBU 3342, picco vero a 4x.
-Ordine: eq, compressore, saturazione, larghezza, mono sotto, abbina, volume verso `lufs`, limiter.
+Ordine: eq, compressore, saturazione, larghezza, mono sotto, abbina, dissolvenze, volume verso `lufs`, limiter.
 """
 import math
 import os
@@ -28,6 +28,8 @@ TENUTA = 1000                       # 21 ms, con l'anticipo un periodo a 39 Hz: 
 MARGINE_DB = 0.1                    # il limiter punta appena sotto il tetto
 GUADAGNO_MAX_DB = 40.0              # oltre, si alzerebbe solo il fruscio
 SPINTA_MAX_DB = 20.0                # quanto si insiste oltre il guadagno semplice, quando il limiter mangia volume
+
+_MEDIE = (61, 4)                     # limiter a tre bande: campioni delle medie mobili, cioè tagli a circa 250 Hz e 4 kHz
 
 _K = np.array([[1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585],
                [1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621]])
@@ -162,6 +164,77 @@ def _k_riduzione(m, guadagno, tetto_db, cr, meta, R):
             R[j] = r if r > 1e-6 else 0.0
             massimo = max(massimo, R[j])
     return massimo
+
+
+@njit(cache=True, nogil=True)
+def _k_liscia(x, n, y):
+    """Quattro medie mobili di `n` campioni in fila, centrate: un passa basso a fase lineare che non suona mai (tutti pesi positivi)."""
+    lat = 2 * (n - 1)
+    giri, somme = np.zeros((4, n)), np.zeros(4)
+    p = 0
+    for i in range(x.shape[0] + lat):
+        v = float(x[i]) if i < x.shape[0] else 0.0
+        for k in range(4):
+            somme[k] += v - giri[k, p]
+            giri[k, p] = v
+            v = somme[k] / n
+        p = p + 1 if p + 1 < n else 0
+        if i >= lat:
+            y[i - lat] = v
+
+
+@njit(cache=True, nogil=True)
+def _k_ripartisci(x, sotto, mezzo, m, guadagno, soglia, tenuta, mb):
+    """Chi deve scendere quando il totale passa la soglia: mb[banda, i] = di quanto (rapporto, 1 = niente).
+
+    Bande: bassi = `sotto`, medi = `mezzo` - `sotto`, alti = x - `mezzo`; la somma è il segnale esatto. Dove m*guadagno
+    supera la soglia si cerca un livello unico t che riporti la somma delle bande al giusto: scende solo chi sta sopra t,
+    cioè la banda che sta facendo il picco. I bassi si trattengono come in _k_gravi."""
+    coda_i = np.empty(tenuta + 1, np.int64)
+    coda_v = np.empty(tenuta + 1)
+    testa = quanti = 0
+    e = np.empty(3)
+    for i in range(x.shape[0]):
+        e[:] = 1e-12
+        for c in range(x.shape[1]):
+            b, a = sotto[c, i], mezzo[c, i]
+            e[0], e[1], e[2] = max(e[0], abs(b)), max(e[1], abs(a - b)), max(e[2], abs(x[i, c] - a))
+        while quanti and coda_v[(testa + quanti - 1) % (tenuta + 1)] <= e[0]:
+            quanti -= 1
+        q = (testa + quanti) % (tenuta + 1)
+        coda_i[q], coda_v[q] = i, e[0]
+        quanti += 1
+        if coda_i[testa] <= i - tenuta:
+            testa = (testa + 1) % (tenuta + 1)
+            quanti -= 1
+        e[0] = coda_v[testa]
+        tot = m[i] * guadagno / soglia
+        if tot <= 1.0:
+            mb[0, i] = mb[1, i] = mb[2, i] = 1.0
+            continue
+        somma = e[0] + e[1] + e[2]
+        resta, piccolo, grande = somma / tot, min(e[0], e[1], e[2]), max(e[0], e[1], e[2])
+        medio = somma - piccolo - grande
+        if 3 * piccolo >= resta:
+            t = resta / 3
+        elif piccolo + 2 * medio >= resta:
+            t = (resta - piccolo) / 2
+        else:
+            t = resta - piccolo - medio
+        for k in range(3):
+            mb[k, i] = max(1.0, e[k] / t)
+
+
+@njit(cache=True, nogil=True)
+def _k_bande(x, sotto, mezzo, R, guadagno, y):
+    """Le tre bande, ognuna con la sua riduzione (dB), di nuovo insieme."""
+    for c in range(x.shape[1]):
+        for i in range(x.shape[0]):
+            v = float(x[i, c])
+            if R[0, i] + R[1, i] + R[2, i] > 0:
+                b, a = float(sotto[c, i]), float(mezzo[c, i])
+                v = b * 10.0 ** (-R[0, i] / 20.0) + (a - b) * 10.0 ** (-R[1, i] / 20.0) + (v - a) * 10.0 ** (-R[2, i] / 20.0)
+            y[i, c] = v * guadagno
 
 
 @njit(cache=True, nogil=True)
@@ -321,6 +394,27 @@ def _misura(audio: np.ndarray) -> dict:
 
 
 # ------------------------------------------------------------------------------ limiter
+def _dividi(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(sotto i 250 Hz circa, sotto i 4 kHz circa), canale per canale."""
+    fuori = vuoto((2 * x.shape[1], len(x)))
+    with ThreadPoolExecutor(FILI) as fili:
+        list(fili.map(lambda k: _k_liscia(x[:, k % x.shape[1]], _MEDIE[k // x.shape[1]], fuori[k]), range(len(fuori))))
+    return fuori[:x.shape[1]], fuori[x.shape[1]:]
+
+
+def _per_bande(x: np.ndarray, divise: tuple[np.ndarray, np.ndarray], m: np.ndarray, guadagno_db: float, tetto_db: float,
+               rilascio_ms: float) -> tuple[np.ndarray, list[float]]:
+    """Primo passo del limiter a tre bande: (audio col guadagno, quasi sotto il tetto; riduzione massima per banda in dB).
+    Quello che resta sopra lo prende il limiter intero, che viene sempre dopo."""
+    mb, R, y = vuoto((3, len(x))), vuoto((3, len(x))), vuoto(x.shape)
+    g, cr = lin(guadagno_db), math.exp(-1 / (rilascio_ms * 0.001 * FS))
+    _k_ripartisci(x, *divise, m, g, lin(tetto_db - MARGINE_DB), TENUTA, mb)
+    with ThreadPoolExecutor(3) as fili:
+        massimi = list(fili.map(lambda k: _k_riduzione(mb[k], 1.0, 0.0, cr, ANTICIPO // 2, R[k]), range(3)))
+    _k_bande(x, *divise, R, g, y)
+    return y, massimi
+
+
 def _limita(x: np.ndarray, m: np.ndarray, guadagno_db: float, tetto_db: float, rilascio_ms: float) -> tuple[np.ndarray, float]:
     """Applica guadagno e limiter (m = _inviluppo_vero(x) passato da _k_gravi), ricontrolla il picco vero e, se serve, stringe."""
     R, y = vuoto(len(x)), vuoto(x.shape)
@@ -460,7 +554,7 @@ def _abbina(x: np.ndarray, riferimento: Path, intensita: float, avanza: Avanza, 
     alza = 0.0 if mio is None else intensita * min(20.0, max(-20.0, rif_lufs - mio))
     y *= np.float32(lin(alza))
     return y, {"freq": [round(float(f), 1) for f in _BANDE], "db": [round(float(d), 2) for d in curva],
-               "livello_db": round(alza, 2), "riferimento_lufs": round(rif_lufs, 2)}
+               "livello_db": round(alza, 2), "intensita": intensita, "riferimento_lufs": round(rif_lufs, 2)}
 
 
 def abbina(audio: np.ndarray, riferimento: Path, intensita: float) -> np.ndarray:
@@ -493,7 +587,26 @@ def _passa(x: np.ndarray, catena: Catena, avanza: Avanza) -> np.ndarray:
     return y
 
 
-def _cerca_guadagno(x, m, bersaglio, partenza, tetto_db, rilascio_ms, avanza) -> tuple[float, float]:
+def _sfuma(x: np.ndarray, inizio_s: float, fine_s: float) -> np.ndarray:
+    """Dissolvenza in entrata e in uscita (mezza campana, senza spigoli), su una copia."""
+    y, n = copia(x), len(x)
+    for quanti, verso in ((min(n, round(inizio_s * FS)), 1), (min(n, round(fine_s * FS)), -1)):
+        for i in range(0, quanti, BLOCCO):
+            k = np.arange(i, min(quanti, i + BLOCCO))
+            y[k if verso > 0 else n - 1 - k] *= (np.sin(np.pi / 2 * (k + 0.5) / quanti) ** 2).astype(np.float32)[:, None]
+    return y
+
+
+def _limita_a_bande(x, divise, m, guadagno_db, tetto_db, rilascio_ms) -> tuple[np.ndarray, float, list[float]]:
+    y, bande = _per_bande(x, divise, m, guadagno_db, tetto_db, rilascio_ms)
+    m = _inviluppo_vero(y)
+    if float(m.max(initial=0.0)) <= lin(tetto_db):
+        return y, 0.0, bande
+    _k_gravi(y, m, TENUTA)
+    return *_limita(y, m, 0.0, tetto_db, rilascio_ms), bande
+
+
+def _cerca_guadagno(x, m, divise, bersaglio, partenza, tetto_db, rilascio_ms, avanza) -> tuple[float, float]:
     """Il guadagno che, DOPO il limiter, dà il volume voluto. Torna (guadagno in dB, LUFS ottenuti)."""
     R = vuoto(len(x))
     cr = math.exp(-1 / (rilascio_ms * 0.001 * FS))
@@ -503,6 +616,12 @@ def _cerca_guadagno(x, m, bersaglio, partenza, tetto_db, rilascio_ms, avanza) ->
     prima = None
 
     def prova(g: float) -> float | None:
+        if divise:
+            y = _per_bande(x, divise, m, g, tetto_db, rilascio_ms)[0]
+            m2 = _inviluppo_vero(y)
+            _k_gravi(y, m2, TENUTA)
+            _k_riduzione(m2, 1.0, tetto_db - MARGINE_DB, cr, ANTICIPO // 2, R)
+            return _lufs(_energie(y, R), len(x))
         _k_riduzione(m, lin(g), tetto_db - MARGINE_DB, cr, ANTICIPO // 2, R)
         return _lufs(_energie(x, R, lin(g)), len(x))
 
@@ -543,6 +662,10 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
         x, info["abbina"] = _abbina(x, riferimento, p["abbina"]["intensita"], fetta(avanza, 0.3, 0.55), com_era)
     del com_era
 
+    sfuma = p.get("dissolvenza") or {"inizio_s": 0, "fine_s": 0}
+    if sfuma["inizio_s"] or sfuma["fine_s"]:            # prima del volume: così LUFS e limiter vedono il brano com'è davvero
+        x = _sfuma(x, sfuma["inizio_s"], sfuma["fine_s"])
+
     avanza(0.55, "regolo il volume finale")
     lim, voluto = p["limiter"], p["lufs"]
     m = _inviluppo_vero(x, fetta(avanza, 0.55, 0.65))
@@ -550,6 +673,11 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
     parte = _sorveglia(avanza, 0.65, lufs, x)
     if lim["attivo"]:
         _sorveglia(avanza, 0.65, _k_gravi, x, m, TENUTA)        # dopo `picco`: da qui m serve solo al limiter
+    divise = None                                       # le bande si preparano solo se il limiter lavorerà
+
+    def a_bande():
+        return _sorveglia(avanza, 0.65, _dividi, x) if lim.get("bande", 1) == 3 else None
+
     guadagno = 0.0
     if voluto is not None:
         if parte is None:
@@ -557,7 +685,8 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
         else:
             guadagno = min(GUADAGNO_MAX_DB, voluto - parte)
             if lim["attivo"] and picco * lin(guadagno) > lin(lim["tetto_db"] - MARGINE_DB):
-                guadagno, ottenuto = _cerca_guadagno(x, m, voluto, parte, lim["tetto_db"], lim["rilascio_ms"],
+                divise = a_bande()
+                guadagno, ottenuto = _cerca_guadagno(x, m, divise, voluto, parte, lim["tetto_db"], lim["rilascio_ms"],
                                                      fetta(avanza, 0.65, 0.9))
             else:
                 ottenuto = parte + guadagno
@@ -567,9 +696,15 @@ def masterizza(mix: np.ndarray, p: dict, riferimento: Path | None = None, *, ava
 
     avanza(0.9, "controllo i picchi")
     if lim["attivo"] and picco * lin(guadagno) > lin(lim["tetto_db"]):
-        y, rid = _sorveglia(avanza, 0.92, _limita, x, m, guadagno, lim["tetto_db"], lim["rilascio_ms"])
+        divise = divise or a_bande()
+        if divise:
+            y, rid, bande = _sorveglia(avanza, 0.92, _limita_a_bande, x, divise, m, guadagno, lim["tetto_db"], lim["rilascio_ms"])
+            info["riduzioni_limiter"] = [round(b, 2) for b in bande]
+            rid += max(bande)
+        else:
+            y, rid = _sorveglia(avanza, 0.92, _limita, x, m, guadagno, lim["tetto_db"], lim["rilascio_ms"])
         info["riduzione_limiter_db"] = round(rid, 2)
-        if rid > 8:
+        if rid > (12 if divise else 8):                 # a bande scende solo chi fa il picco: si sente più tardi
             avvisi.append({"livello": "attenzione", "testo": f"Il limiter toglie fino a {rid:.0f} dB: il suono può schiacciarsi. "
                            "Prova un volume finale più basso."})
     else:

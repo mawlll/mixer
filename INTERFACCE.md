@@ -63,7 +63,7 @@ cartella_progetto(p) cartella_sorgente(p,s) file_originale(p,s,nome) file_lavoro
 file_traccia(p,b,t) file_picchi(file_wav) file_resa(p,b,r,est) file_caricamento(u) cartella_lavoro(l) cartella_cestino(c)
 with scrittura_atomica(dest) as tmp:      # stessa estensione; a posto solo se tutto va bene
 togli_cartella(Path) -> int               # solo _lavori/l* e _cestino/c*
-peso(Path) -> int     spazio() -> {"disco":{totale,libero},"progetti":{id:byte},"cestino","caricamenti","lavori"}
+peso(Path) -> int     spazio() -> {"disco":{totale,libero},"progetti":{id:byte},"cestino","caricamenti","lavori","convertiti","copie"}
 nome_pulito(testo, massimo=120) -> str    nome_file(testo, est) -> str
 ```
 
@@ -145,10 +145,11 @@ Coefficiente `c(ms) = exp(-1/(ms*0.001*fs))`. dB di un'ampiezza: `20*log10(max(a
 - **Gate**: `inv = max(a, inv*c(10))` con `a` ampiezza collegata. Aperto se `dB(inv) > soglia`; si chiude sotto `soglia-3` dopo `tenuta_ms`. Obiettivo 0 o `-riduzione_db`; `g = ob + (g-ob)*c(attacco se ob>g, altrimenti rilascio)`. Stato iniziale: chiuso.
 - **Compressore**: `L=dB(a)`, `o=L-soglia`, `k=ginocchio`, `s=1-1/rapporto`. `r = 0` se `2o<=-k`; `r = s*(o+k/2)²/(2k)` se `|2o|<k`; altrimenti `r = s*o`. `R = r+(R-r)*c(attacco se r>R, altrimenti rilascio)`. `g = 10^((trucco-R)/20)`; `y = x*(mix*g + 1-mix)`. Con `ascolta_da_hz` > 0 il rivelatore sente `x` dopo un passa alto a 12 dB/ott; il guadagno va sul segnale intero. 0 = spento.
 - **De-esser**: `alta = passa_alto 12 dB/ott a freq`; `o = max(0, dB(collegato alta)-soglia)`, `r = min(max_db, 0.75*o)`, smussato come il compressore con attacco 1 ms e rilascio 60 ms; `y = (x-h) + h*10^(-R/20)`, `h` = passa alto del PRIMO ordine a `freq` (basso e alto sommati ridanno il segnale; con `alta` al suo posto lo sfasamento alzava le frequenze sotto il taglio).
-- **Saturazione**, `g=10^(drive/20)`, guadagno 1 ai segnali piccoli: nastro `tanh(gx)/g`; valvola `(tanh(gx+0.2)-tanh(0.2))/(g*(1-tanh(0.2)²))` poi passa alto 10 Hz; morbida `x/(1+|gx|)`. `y = mix*s+(1-mix)*x`. Motore: 4x a fase lineare. Anteprima: senza sovracampionamento, detto in chiaro.
+- **Saturazione**, `g=10^(drive/20)`, guadagno 1 ai segnali piccoli: nastro `tanh(gx)/g`; valvola `(tanh(gx+0.2)-tanh(0.2))/(g*(1-tanh(0.2)²))` poi passa alto 10 Hz; morbida `x/(1+|gx|)`. `y = mix*s+(1-mix)*x`. Motore e anteprima: 4x a fase lineare.
 - **Automazione**: `db` interpolati in linea retta nel tempo del brano, prima e dopo i punti estremi il valore resta fermo; si **somma** a `gain_db`. Elenco vuoto = 0.
 - **Pan** = `StereoPannerNode`: mono `x=(p+1)/2`, `L=cos(xπ/2)`, `R=sin(xπ/2)` (−3 dB al centro); stereo `p<=0`: `x=p+1`, `L=L+R*cos(xπ/2)`, `R=R*sin(xπ/2)`; `p>0`: `x=p`, `L=L*cos(xπ/2)`, `R=R+L*sin(xπ/2)`. Dopo il pan tutto è stereo.
-- **Solo/muto**: se almeno una traccia ha `solo`, suonano solo quelle con `solo` e senza `mute`. Traccia muta = mute anche le mandate.
+- **Solo/muto**: se almeno una traccia ha `solo`, suonano solo quelle con `solo` e senza `mute`. Traccia muta = mute anche le mandate. I gruppi uguale: un gruppo muto zittisce le sue tracce, con un gruppo in solo suonano solo quelle dei gruppi in solo (`mixer.suonano`).
+- **Comando** (`compressore.comando_id`): il rivelatore sente quella traccia com'è registrata, al suo posto nel tempo ma senza trattamento, anche se è muta.
 
 **Bus**: eq · compressore · saturazione · gain_db -> master.
 **Riverbero** (ingresso = somma delle mandate; uscita dritta al master): convoluzione L con hL, R con hR, impulso deterministico identico in Python e JS:
@@ -160,7 +161,7 @@ Coefficiente `c(ms) = exp(-1/(ms*0.001*fs))`. dB di un'ampiezza: `20*log10(max(a
 mulberry32(a): a=(a+0x6D2B79F5)|0; t=imul(a^a>>>15,1|a); t=t+imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296
 ```
 **Eco** (`D=round(tempo_ms*48)`, `f` = passa basso 12 dB/ott a `lpf_hz`): `e[n]=f(w[n-D])`, `w = ingresso + ripetizioni*e`, uscita `e*livello`. Ping-pong: ingresso `(L+R)/2` solo in `wL`; `wR = ` `eL` (senza attenuazione), `wL = ingresso + ripetizioni*eR`. (Nel browser un anello non scende sotto 128 campioni.)
-**Master**: eq · compressore · saturazione · larghezza · mono_sotto_hz (0 = spento; passa alto 24 dB/ott sul solo S) · abbina (curva misurata sul mix PRIMA dell'eq del master, così il carattere resta) · volume verso `lufs` · limiter. Anteprima: niente abbina, LUFS né picco vero. Il limiter ha due strade: i picchi rilasciano col tempo scelto; i gravi (sotto 500 Hz circa) sono tenuti 1000 campioni (21 ms), così il guadagno non ondeggia con le onde di un basso.
+**Master**: eq · compressore · saturazione · larghezza · mono_sotto_hz (0 = spento; passa alto 24 dB/ott sul solo S) · abbina (curva misurata sul mix PRIMA dell'eq del master, così il carattere resta) · dissolvenze (sin²) · volume verso `lufs` · limiter (1 o 3 bande). Anteprima (`audio/finale.js`, `audio/volume.js`): stesso limiter; volume stimato sul tratto, o quello della resa se i parametri sono gli stessi; abbina solo con la curva di una resa. Il limiter ha due strade: i picchi rilasciano col tempo scelto; i gravi (sotto 500 Hz circa) sono tenuti 1000 campioni (21 ms), così il guadagno non ondeggia con le onde di un basso.
 Durata della resa: brano + coda (massimo 3 s, finché supera −60 dBFS).
 
 ## 3. `motore/` (firme)
@@ -173,10 +174,10 @@ sonda(percorso: Path) -> dict                      # {"durata_s","canali","freq"
 decodifica(ingresso: Path, uscita: Path, *, avanza=muto) -> float      # ffmpeg -> WAV float32 48 kHz (RF64 oltre 4 GB), >2 canali -> stereo; torna i secondi
 leggi(percorso: Path, da: float = 0.0, a: float | None = None) -> np.ndarray
 blocchi(percorso: Path, secondi: float = 30.0) -> Iterator[np.ndarray]
-scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32") -> None     # "float32"|"pcm24"|"pcm16"; i PCM con dither TPDF
-Scrittore(percorso, canali, formato="float32", attesi=0)      # WAV a pezzi; oltre 4 GB `attesi` (campioni previsti) è obbligatorio: esce RF64
+scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32", freq: int = FS) -> None     # "float32"|"pcm24"|"pcm16"; i PCM con dither TPDF
+Scrittore(percorso, canali, formato="float32", attesi=0, freq=FS)      # WAV a pezzi; oltre 4 GB `attesi` (campioni previsti) è obbligatorio: esce RF64
 vuoto(forma, tipo=float32) · copia(x) · picco(x) · mono(x)     # per array lunghi quanto il brano; spazio_libero(cartella, byte) -> ErroreLavoro se manca
-codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, avanza=muto) -> float      # "flac" (24 bit) | "mp3" (320k)   -> dB tolti
+codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", etichette: dict | None = None, *, avanza=muto) -> float      # "flac" (24 bit) | "mp3" (320k)   -> dB tolti
 ricampiona(audio: np.ndarray, da_fs: int, a_fs: int) -> np.ndarray      # soxr VHQ
 
 # effetti.py: funzioni pure, stessa forma in uscita; p = blocco dello schema; attivo=False -> x invariato
@@ -196,6 +197,9 @@ abbina(audio, riferimento: Path, intensita: float) -> np.ndarray
 limiter(x, tetto_db: float, rilascio_ms: float) -> tuple[np.ndarray, float]     # picco vero 4x; (audio, riduzione massima dB)
 misura(audio: np.ndarray) -> dict                  # misure della resa, §4
 picco_vero_pezzi(pezzi: Iterable[np.ndarray]) -> float     # come picco_vero, ma di un file letto a pezzi: pezzi (tranne l'ultimo) di almeno 98 campioni
+
+# disco.py
+a_44100(audio, tetto_db) -> (audio, dB tolti)      disco(voci, p, cartella, mix, *, avanza=muto) -> (zip, dettagli)      cue(titolo, artista, voci) -> bytes
 
 # analisi.py
 analizza(percorso: Path, *, avanza=muto) -> dict   # §4, a blocchi: regge 3 ore
@@ -284,6 +288,8 @@ Dopo separa/pulisci/sottrai le versioni vecchie non cambiano (tracce nuove mute)
 - **SSE** `GET /eventi`: si apre con `event: stato` / `data: {"rev","operaio_vivo"}` e i lavori aperti; poi `event: lavoro` / `id: <rev>` / `data: {lavoro}` a ogni cambio (ogni 500 ms `lavori_dopo(rev)`), `event: stato` se cambia `operaio_vivo`, commento `: vivo` ogni 15 s. `Last-Event-ID` = da dove riprendere. Letture dell'archivio fuori dal ciclo asincrono (`anyio.to_thread`).
 
 - **Convertire**: lavoro `converti {sorgente_id, formato, qualita, canali, freq, volume}` (`canali`: come_sono|stereo|mono|separati|coppie; `freq` 0 = com'è). Finito: `GET /lavori/{id}/scarica`; l'elenco è `GET /lavori?tipo=converti`. `volume` porta a -16 LUFS sentiti da due casse: un file mono che resta mono misura -19 (`converti.volume_pari`); se il picco vero supererebbe -1,5 dBTP comanda il picco.
+- **Disco**: `PUT /progetti/{id}/scaletta {titolo, artista, formato, livelli, brani:[{versione_id, pausa_s, guadagno_db}]}` la salva (campo `scaletta` del progetto, `null` se non c'è). Lavoro `disco {progetto_id, ...scaletta}`, poi `GET /lavori/{id}/scarica` per una settimana. Finché è aperto, brani e versioni del progetto non si cestinano.
+- **Copie** (`comune/copie.py`): `GET /copie` -> `{"copie":[{nome,byte,motivo,quando}],"errore","altro_disco","intera"}`; `POST /copie` ne fa una. Si ripristina solo da riga di comando.
 - **Dividere**: `dividi_canali {sorgente_id, modo: separati|coppie}` lavora su una sorgente a più canali; `dividi_stereo {traccia_id}` su una traccia di un brano.
 - **Accesso da internet**: `GET /accesso` -> `{"sito","nome":null|"..."}`, mai la password; `POST /accesso {nome, password}` (almeno 12 caratteri, 5 diversi); `DELETE /accesso`. Nell'archivio dati resta solo l'impronta scrypt (`accesso.json`). Senza nome e password non entra nessuno. Cambiarli chiude le sessioni aperte.
 - **Ponte delle schede audio** (`ponte/ponte.py`, gira fuori dai container, su Windows, Linux e Mac): chiama lui `POST /ponte/battito {schede:[...], fatto?, ...}` -> `{"comando":null|{id, azione, ...}}`, quindi non apre porte. `GET /ponte` -> `{"casa","vivo","in_attesa","stato"?}`, vivo se il battito ha meno di 6 s. `POST /ponte {azione: prova|registra|ferma|aggiorna|rimanda, ...}` -> 202 `{"id"}`; un comando per volta, `ferma` passa sempre. Nel battito: `libero` (byte ancora registrabili, già tolta la riserva di 200 MB; null = non si sa), `presa.persi`, `presa.buchi_mix`, `ultima` = null | `{nome, persi, buchi:[secondi, max 50], buchi_mix}` dell'ultima presa con buchi; gli stessi campi stanno nel JSON accanto al WAV. `GET /ponte` aggiunge `libero_studio`. Sotto la riserva il ponte ferma e salva. La testata del WAV si riscrive ogni 5 s di audio e `ripara` la rifà prima di ogni invio. Blocchi buttati = zeri al loro posto; `input_overflow` = solo il secondo, durata ignota. Buco nel mix in cuffia: la parte taciuta si salta, il resto rimane in pari. Su Linux si elencano solo i dispositivi ALSA `hw:`.

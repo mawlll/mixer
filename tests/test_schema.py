@@ -34,7 +34,7 @@ def test_predefiniti_validi_e_stabili_per_ogni_ruolo():
     for t in p["tracce"].values():      # neutro: niente cambia il suono
         assert not any(t[k]["attivo"] for k in ("hpf", "lpf", "gate", "compressore", "deesser", "saturazione"))
         assert t["mandate"] == {"riverbero_db": -60, "eco_db": -60} and t["gain_db"] == 0 and t["eq"] == []
-    assert p["master"]["lufs"] == -14 and p["master"]["limiter"] == {"attivo": True, "tetto_db": -1, "rilascio_ms": 100}
+    assert p["master"]["lufs"] == -14 and p["master"]["limiter"] == {"attivo": True, "tetto_db": -1, "rilascio_ms": 100, "bande": 1}
 
 
 def test_predefiniti_non_condivisi():

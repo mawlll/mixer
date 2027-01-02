@@ -248,7 +248,7 @@ def _file_tracce(versione: dict) -> dict[int, Path]:
     file = {t["id"]: archivio.traccia_file(t["id"]) for t in archivio.tracce(versione["brano_id"])}
     if not file:
         raise ErroreLavoro("il brano non ha tracce")
-    if not mixer.suonano(versione["parametri"]["tracce"]):
+    if not mixer.suonano(versione["parametri"]):
         raise ErroreLavoro("in questa versione tutte le tracce sono mute: non c'è niente da rendere")
     return file
 
@@ -274,6 +274,7 @@ def _mix_finito(versione: dict, cartella: Path, avanza: Avanza):
     misure = master.misura(audio, avanza=fetta(avanza, 0.95, 1.0))
     misure |= {"guadagno_db": dal_master["guadagno_db"], "riduzione_limiter_db": dal_master["riduzione_limiter_db"],
                "riduzioni": {**dal_mixer.get("riduzioni", {}), **dal_master.get("riduzioni", {})},
+               "riduzioni_limiter": dal_master.get("riduzioni_limiter"), "abbina": dal_master.get("abbina"),
                "avvisi": [*misure.get("avvisi", []), *dal_master.get("avvisi", [])]}
     avanza(1.0)
     return audio, misure
@@ -299,7 +300,15 @@ def _esporta(lavoro: dict, cartella: Path, avanza: Avanza) -> Registra:
         audio, misure = _mix_finito(v, cartella, fetta(avanza, 0.0, 0.85))
         durata = len(audio) / io_audio.FS
         avanza(0.85, "scrivo il file")
-        if formato in ("wav16", "wav24"):
+        if formato == "cd":
+            from . import disco
+            file = cartella / "resa.wav"
+            audio, meno = disco.a_44100(audio, disco.tetto(v["parametri"]))
+            io_audio.scrivi(file, audio, "pcm16", disco.CD)
+            if meno:
+                misure["avvisi"] = [*misure["avvisi"], {"livello": "info", "testo": f"Abbassato di {meno:.2f} dB: il passaggio a 44,1 kHz "
+                                    "alzava un picco oltre il massimo.".replace(".", ",", 1)}]
+        elif formato in ("wav16", "wav24"):
             file = cartella / "resa.wav"
             io_audio.scrivi(file, audio, "pcm" + formato[3:])
         else:
@@ -313,19 +322,39 @@ def _esporta(lavoro: dict, cartella: Path, avanza: Avanza) -> Registra:
     return lambda: {"resa_id": archivio.resa_aggiungi(v["id"], file, formato, durata, misure, ascolto=False)["id"]}
 
 
+def _disco(lavoro: dict, cartella: Path, avanza: Avanza) -> Registra:
+    from . import disco
+    p = lavoro["parametri"]
+    voci = []
+    for x in p["brani"]:
+        v = archivio.versione(x["versione_id"])
+        b = archivio.brano(v["brano_id"])
+        voci.append({"versione": v, "titolo": b["nome"], "durata_s": b["durata_s"], "pausa_s": x["pausa_s"], "guadagno_db": x["guadagno_db"]})
+    file, dettagli = disco.disco(voci, p, cartella, _mix_finito, avanza=avanza)
+    byte = file.stat().st_size
+
+    def registra() -> dict:
+        archivio.convertito(lavoro["id"], file)
+        return {"progetto_id": p["progetto_id"], "byte": byte, **dettagli}
+    return registra
+
+
 def _tracce_trattate(v: dict, cartella: Path, avanza: Avanza) -> tuple[Path, float, dict]:
     """Uno zip con le tracce che suonano, ognuna dopo la sua catena, fader e pan compresi: sommate danno il mix
     prima di bus, riverbero, eco e master. WAV float: un picco oltre il massimo non si taglia."""
-    from . import io_audio, mixer
+    from . import effetti, io_audio, mixer
     parametri, file = v["parametri"], _file_tracce(v)
-    suonano = [t for t in archivio.tracce(v["brano_id"]) if str(t["id"]) in set(mixer.suonano(parametri["tracce"]))]
+    suonano = [t for t in archivio.tracce(v["brano_id"]) if str(t["id"]) in set(mixer.suonano(parametri))]
     io_audio.spazio_libero(cartella, (len(suonano) + 1) * max(t["durata_s"] for t in suonano) * io_audio.FS * 8)
     uscita, wav = cartella / "tracce.zip", cartella / "traccia.wav"
     with zipfile.ZipFile(uscita, "w", zipfile.ZIP_STORED) as z:
         for i, t in enumerate(suonano):
             passo = fetta(avanza, i / len(suonano), (i + 1) / len(suonano))
             passo(0.0, f"preparo la traccia {i + 1} di {len(suonano)}")
-            x = mixer.tratta_traccia(io_audio.leggi(file[t["id"]]), parametri["tracce"][str(t["id"])],
+            p = parametri["tracce"][str(t["id"])]
+            capo = effetti.comandato(p)
+            x = mixer.tratta_traccia(io_audio.leggi(file[t["id"]]), p,
+                                     comando=None if capo is None else (file[capo], parametri["tracce"][str(capo)]),
                                      avanza=fetta(passo, 0.05, 0.6))
             passo(0.6)
             io_audio.scrivi(wav, x, "float32")
@@ -345,7 +374,7 @@ def _tracce_trattate(v: dict, cartella: Path, avanza: Avanza) -> tuple[Path, flo
 LAVORI: dict[str, Callable[[dict, Path, Avanza], Registra]] = {
     "analizza_sorgente": _analizza_sorgente, "trova_brani": _trova_brani, "crea_brano": _crea_brano, "separa": _separa,
     "pulisci": _pulisci, "sottrai": _sottrai, "automix": _automix, "rendi": _rendi, "esporta": _esporta,
-    "dividi_canali": _dividi_canali, "dividi_stereo": _dividi_stereo, "converti": _converti}
+    "dividi_canali": _dividi_canali, "dividi_stereo": _dividi_stereo, "converti": _converti, "disco": _disco}
 assert set(LAVORI) == set(schema.LAVORI)
 
 

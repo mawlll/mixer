@@ -21,13 +21,14 @@ Il motore usa 4 processori. Per cambiare: `MIXAGGIO_CPU`, numero intero, nel fil
 2. **Riferimento**: dal menu di una registrazione segna un master in studio. Il mix automatico si avvicina a quel suono.
 3. **Taglia**: apre un concerto o una prova intera e propone dove stanno i brani. Controlla inizio e fine a orecchio: un attacco piano può mancare di una ventina di secondi.
 4. **Brano da più registrazioni** (mixer più registratore in sala): scegli le registrazioni e un tratto. Il programma le mette in pari da solo e dice quanto è sicuro; se non ci riesce lo scrive.
-5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo. Ascolto in mono, correlazione e volume percepito sul master. Su telefono mostra una parte per volta. «A parole» capisce frasi come «voce più avanti» o «meno bassi». Se il browser si chiude con cambi non salvati, alla riapertura della stessa versione il Banco chiede se riprenderli o buttarli.
+5. **Banco**: volume, pan, equalizzatore, compressore, gate, de-esser, saturazione, riverbero, eco, automazione, bus e master. L'anteprima suona subito, su un tratto in ciclo, e passa da volume finale e limiter come il file: «Finale» li spegne. Ogni gruppo ha muto e solo, il compressore può farsi comandare da un'altra traccia, una banda dell'equalizzatore può muoversi da sola («Si muove»), il master ha le dissolvenze. Ascolto in mono, correlazione e volume percepito sul master. Su telefono mostra una parte per volta. «A parole» capisce frasi come «voce più avanti» o «meno bassi». Se il browser si chiude con cambi non salvati, alla riapertura della stessa versione il Banco chiede se riprenderli o buttarli.
 6. **Lavorazioni** su una traccia: separa le parti (voce, batteria, basso, altro), pulisci (rumore, ronzio, clic, picchi tagliati), ricava la voce per sottrazione. Nascono tracce nuove, quella di partenza resta.
 7. **Mix automatico**: tre versioni, naturale, calda e moderna, ognuna coi suoi perché.
 8. **Rendi** produce il file vero. **Confronto** fa ascoltare le versioni a volume pari, anche alla cieca, accanto all'originale. Mentre suona, i bottoni «Originale» e «Mix» passano dall'uno all'altro all'istante, senza fermare (tasti O e M); «Mix» è l'ultima versione scelta nell'elenco. «Differenza» fa sentire solo quello che il mix scelto ha cambiato (mix meno originale): se è piano, il mix ha cambiato poco.
-9. **Esporta**: WAV 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.
-10. **Registra**: dalle schede audio del computer, una traccia per ingresso, anche ascoltando un mix in cuffia. Serve il ponte (sotto).
-11. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana. Con «Volume uniforme» un file mono che resta mono misura -19 LUFS invece di -16: suona da due casse, quindi si sente come gli altri.
+9. **Esporta**: WAV 24 o 16 bit, WAV a 44,1 kHz per CD, FLAC, MP3 320, oppure le tracce trattate in uno zip.
+10. **Disco**: dal progetto, «Prepara il disco». Ordine, pause, livelli. Esce uno zip con `disco.wav` e `disco.cue` da aprire col programma per masterizzare, oppure un file per brano. I livelli si possono solo abbassare; con «Tutti come il più piano» i brani vanno al volume del più piano. Lo zip resta una settimana.
+11. **Registra**: dalle schede audio del computer, una traccia per ingresso, anche ascoltando un mix in cuffia. Serve il ponte (sotto).
+12. **Converti**: file in MP3, M4A, Opus, OGG, FLAC o WAV, anche un file per canale. I file pronti restano una settimana. Con «Volume uniforme» un file mono che resta mono misura -19 LUFS invece di -16: suona da due casse, quindi si sente come gli altri.
 
 Una registrazione a più canali si divide dal suo menu, «Dividi i canali»; una traccia stereo dal menu nel Banco, «Dividi sinistra e destra».
 
@@ -67,7 +68,21 @@ Spento di serie. In `.env`: `COMPOSE_PROFILES=fuori` e `ACCESSO_SITO`, più un t
 | Progetti, versioni, parametri | volume Docker `mixaggio_dati` |
 
 Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
-**Copia di sicurezza**: servono tutti e due, i file audio e `mixaggio_dati`. Il programma non la fa da sé. Mai `docker compose down -v`: cancella progetti e versioni.
+Mai `docker compose down -v`: cancella progetti e versioni.
+
+## Copie di sicurezza
+Ogni giorno, a programma acceso, si copia l'archivio: progetti, versioni, mix, gusto. Sta in `_copie` dentro la cartella dell'audio (o il volume `mixaggio_audio`). Restano le copie di 14 giorni e una al mese per un anno. Una copia in più si fa da Impostazioni; prima di ogni aggiornamento dell'archivio si fa da sola.
+
+**L'audio non è copiato**, finché in `.env` non metti `MIXAGGIO_COPIE_HOST`, meglio su un altro disco: lì vanno ogni giorno archivio e audio, solo i file nuovi. Quello che togli dallo studio ci resta un mese, in `_tolti`. Serve tanto spazio quanto ne usa lo studio.
+
+Per tornare a una copia:
+```
+docker compose stop
+docker compose run --rm --no-deps pannello python -m comune.copie                       elenco
+docker compose run --rm --no-deps pannello python -m comune.copie ripristina <nome>     un minuto dopo lo stop
+docker compose up -d
+```
+L'archivio di prima si salva da solo. Se è andato perso anche l'audio: ricopia `audio/p1`, `audio/p2`... dall'altro disco nella cartella dell'audio, e i file di `archivio/` in `_copie`, poi ripristina. La password per internet non è nelle copie: si sceglie di nuovo.
 
 ## Tempi e spazio, misurati con `MIXAGGIO_CPU=12`, senza scheda grafica (con 4 ci vuole di più)
 - Analisi: 10 s per una canzone, 3-4 minuti per un concerto di due ore.
@@ -78,9 +93,8 @@ Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
 - Le scelte automatiche seguono misure e regole, non un orecchio. Sono un buon punto di partenza da ascoltare e correggere.
 - Le parti ricavate da una registrazione già mescolata hanno residui delle altre. Accanto alla traccia c'è scritto quanto la separazione è riuscita.
 - Quello che non è stato registrato, o è molto distorto, non si ricostruisce.
-- L'anteprima non applica limiter, volume finale e somiglianza al riferimento: ci sono solo nella resa.
+- Nell'anteprima il volume finale è una stima sul tratto che suona, finché non c'è una resa con gli stessi parametri: può scostarsi di un decibel o due, e ci mette qualche secondo ad assestarsi. La somiglianza al riferimento si sente solo dopo la prima resa.
 - La versione «moderna» può schiacciare un brano molto dinamico: in quel caso compare un avviso.
-- L'anteprima della saturazione non è sovracampionata: può suonare più aspra della resa.
 - La separazione aspetta se al computer manca memoria. Dalla pagina Lavori si può premere «Parti comunque».
 - Un file interrotto a metà viene accettato con la durata che ha, con un avviso.
 - File importati fino a 4 GB. I brani arrivano a 24 ore: quelli lunghi lavorano su disco, più lenti, e chiedono decine di GB liberi nella cartella audio.
@@ -89,10 +103,10 @@ Per altre cartelle: copia `.env.esempio` in `.env` e cambia i percorsi.
 ## Per chi tocca il codice
 **A ogni rilascio**: numero nuovo in `comune/__init__.py`, voce nuova in cima a `CHANGELOG.md` (una prova controlla che combacino), `python sito/genera.py`, poi etichetta `v<numero>` e rilascio su GitHub con la stessa voce.
 
-`INTERFACCE.md` ha le firme, `motore/FORMULE.md` le formule comuni a motore e anteprima (se cambia una, cambiano tutti e due e si rilancia `tests/vettori/genera.py`).
+`INTERFACCE.md` ha le firme, `motore/FORMULE.md` le formule comuni a motore e anteprima (se cambia una, cambiano tutti e due e si rilanciano `tests/vettori/genera.py` e `genera_motore.py`).
 ```
 docker build --target prove -f motore/Dockerfile -t mixaggio_operaio:prove .
 docker build --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
 docker run --rm --name mixaggio_prova_x --network none --memory 6g --tmpfs /tmp:size=3g -v "$PWD":/app:ro mixaggio_operaio:prove python -m pytest -q -p no:cacheprovider tests/test_mixer.py
 ```
-`test_api.py`, `test_sicurezza.py`, `test_schema.py`, `test_fuori.py`, `test_ponte.py` e `test_archivio.py` girano con `mixaggio_pannello:prove`. Prove col browser in `tests/e2e/`: serve Playwright, indicato con la variabile `PLAYWRIGHT` (il progetto non ne ha uno suo).
+`test_api.py`, `test_sicurezza.py`, `test_schema.py`, `test_fuori.py`, `test_ponte.py`, `test_copie.py` e `test_archivio.py` girano con `mixaggio_pannello:prove`. Prove col browser in `tests/e2e/`: serve Playwright, indicato con la variabile `PLAYWRIGHT` (il progetto non ne ha uno suo).

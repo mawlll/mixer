@@ -296,16 +296,16 @@ def blocchi(percorso: Path, secondi: float = 30.0) -> Iterator[np.ndarray]:
 
 # ------------------------------------------------------------------------------ scrivere
 class Scrittore:
-    """WAV a 48 kHz scritto a pezzi, su nome provvisorio. I PCM hanno il dither TPDF (±1 LSB, seme fisso:
+    """WAV (a 48 kHz se non si dice altro) scritto a pezzi, su nome provvisorio. I PCM hanno il dither TPDF (±1 LSB, seme fisso:
     lo stesso mix dà lo stesso file) e si fermano al fondo scala; il float32 conserva anche ciò che lo supera.
 
         with Scrittore(percorso, canali, "pcm24") as s: s.scrivi(blocco)
     """
 
-    def __init__(self, percorso: Path, canali: int, formato: str = "float32", attesi: int = 0):
+    def __init__(self, percorso: Path, canali: int, formato: str = "float32", attesi: int = 0, freq: int = FS):
         """`attesi` = campioni previsti: serve solo se il file può passare i 4 GB (diventa RF64)."""
         self.bit = BIT[formato]
-        self.canali = canali
+        self.canali, self.freq = canali, freq
         self.campioni = 0
         self._lungo = attesi * canali * self.bit // 8 + 100 >= 2 ** 32
         self._cm = provvisorio(percorso)
@@ -317,7 +317,7 @@ class Scrittore:
         return self
 
     def _testa(self) -> bytes:
-        return onda.testata_wav(self.canali, FS, self.bit, self.bit == 32, self.campioni * self.canali * self.bit // 8, self._lungo)
+        return onda.testata_wav(self.canali, self.freq, self.bit, self.bit == 32, self.campioni * self.canali * self.bit // 8, self._lungo)
 
     def scrivi(self, x: np.ndarray) -> None:
         if x.ndim != 2 or x.shape[1] != self.canali:
@@ -328,6 +328,11 @@ class Scrittore:
             y = x[i:i + FS * 10]
             self._f.write((y.astype("<f4", copy=False) if self.bit == 32 else self._intero(y)).tobytes())
         self.campioni += len(x)
+
+    def zitto(self, campioni: int) -> None:
+        """Silenzio digitale, senza dither."""
+        self._f.write(bytes(campioni * self.canali * self.bit // 8))
+        self.campioni += campioni
 
     def _intero(self, x: np.ndarray) -> np.ndarray:
         scala = 2.0 ** (self.bit - 1)
@@ -349,13 +354,13 @@ class Scrittore:
         return self._cm.__exit__(*errore)
 
 
-def scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32") -> None:
+def scrivi(percorso: Path, audio: np.ndarray, formato: str = "float32", freq: int = FS) -> None:
     """`formato`: "float32" | "pcm24" | "pcm16"; i PCM con dither TPDF."""
-    with Scrittore(percorso, audio.shape[1], formato, len(audio)) as s:
+    with Scrittore(percorso, audio.shape[1], formato, len(audio), freq) as s:
         s.scrivi(audio)
 
 
-def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, avanza: Avanza = muto) -> float:
+def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", etichette: dict[str, str] | None = None, *, avanza: Avanza = muto) -> float:
     """WAV a 48 kHz -> "flac" (24 bit) o "mp3" (320 kbit/s). Un ingresso float per il FLAC passa prima dal dither.
 
     L'MP3 ridisegna i picchi: quello che stava a -1 può uscire sopra lo zero e distorcere nel lettore. Si riascolta il file
@@ -364,7 +369,8 @@ def codifica(ingresso: Path, uscita: Path, formato: str, titolo: str = "", *, av
         raise ValueError("formato sconosciuto")
     info = onda.info_wav(ingresso)
     nome = percorsi.nome_pulito(titolo)
-    dati = ["-map", "0:a:0", "-map_metadata", "-1", *(["-metadata", f"title={nome}"] if nome else [])]
+    dati = ["-map", "0:a:0", "-map_metadata", "-1", *(["-metadata", f"title={nome}"] if nome else []),
+            *(x for k, v in (etichette or {}).items() if (t := percorsi.nome_pulito(v)) for x in ("-metadata", f"{k}={t}"))]
     if formato == "mp3":
         from .master import picco_vero_pezzi
         prova, meno = uscita.with_name(uscita.stem + ".riascolto.wav"), 0.0

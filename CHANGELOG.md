@@ -2,6 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org): the first number changes when old projects or settings need a manual step, the second for new features, the third for fixes.
 
+## [1.4.0] - 2027-01-02
+
+The project archive is upgraded at the first start, after a copy of it is saved. To go back to 1.3.0 that copy has to be restored first.
+
+### Added
+- Console: the preview now goes through final loudness, limiter, 4x oversampled saturation and reference matching, like the rendered file. "Finale" switches them off. Loudness is estimated on the section you are playing until a render of the same settings exists.
+- Master: limiter in three bands, so a kick no longer ducks the rest. New automatic mixes use it; saved versions keep the single band.
+- Master: fade in and fade out.
+- Buses: mute and solo.
+- Compressor: can be driven by another track ("Comandato da").
+- Equalizer: every band can move by itself when the sound passes a threshold.
+- Automatic mix: close microphones on drums and bass are brought in time with the overheads, only when the delay is measured with certainty.
+- Disc: order, pauses and levels for the songs of a project. Gives a CD image with its CUE sheet, or one numbered file per song.
+- Export: WAV at 44.1 kHz, 16 bit.
+- Daily safety copy of projects, versions and mixes, with restore. Optionally the audio too, on another disk (`MIXAGGIO_COPIE_HOST`).
+
 ## [1.3.0] - 2027-01-02
 
 ### Added

@@ -31,11 +31,13 @@ services:
       - "127.0.0.1:28484:8000"
     environment:
       - ACCESSO_SITO=${ACCESSO_SITO:-}
+      - COPIA_INTERA=${MIXAGGIO_COPIE_HOST:+si}
     networks:
       - rete
     volumes:
       - dati:/dati
       - ${MIXAGGIO_AUDIO_HOST:-audio}:/audio
+      - ${MIXAGGIO_COPIE_HOST:-copie}:/copie
       - ${MIXAGGIO_SORGENTI_HOST:-./registrazioni}:/sorgenti:ro
     tmpfs:
       - /tmp:size=64m,mode=1777
@@ -101,6 +103,8 @@ volumes:
     name: mixaggio_dati
   audio:
     name: mixaggio_audio
+  copie:
+    name: mixaggio_copie
 
 networks:
   rete:

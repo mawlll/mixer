@@ -8,6 +8,7 @@ I nomi su disco li decidiamo noi (numeri): quello che scrive l'utente resta solo
 /audio/p<progetto>/b<brano>/tracce/       t<traccia>.wav   t<traccia>.picchi
 /audio/p<progetto>/b<brano>/rese/         r<resa>.<est>
 /audio/_caricamenti/u<id>.parte   /audio/_lavori/l<lavoro>/   /audio/_cestino/c<voce>/   /audio/_convertiti/l<lavoro>/
+/audio/_copie/studio-<quando>.db          copie di sicurezza dell'archivio (comune/copie.py)
 """
 import os
 import re
@@ -220,11 +221,11 @@ def peso(p: Path) -> int:
 
 
 def spazio() -> dict:
-    """{"disco": {totale, libero}, "progetti": {id: byte}, "cestino", "caricamenti", "lavori", "convertiti"} in byte."""
+    """{"disco": {totale, libero}, "progetti": {id: byte}, "cestino", "caricamenti", "lavori", "convertiti", "copie"} in byte."""
     d = shutil.disk_usage(AUDIO)
     progetti = {int(p.name[1:]): peso(p) for p in AUDIO.iterdir() if re.fullmatch(r"p\d+", p.name) and p.is_dir()}
     return {"disco": {"totale": d.total, "libero": d.free}, "progetti": progetti,
-            **{n: peso(AUDIO / f"_{n}") for n in ("cestino", "caricamenti", "lavori", "convertiti")}}
+            **{n: peso(AUDIO / f"_{n}") for n in ("cestino", "caricamenti", "lavori", "convertiti", "copie")}}
 
 
 # ------------------------------------------------------------------------------ nomi per le persone

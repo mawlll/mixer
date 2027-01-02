@@ -329,3 +329,23 @@ def test_compressore_ascolta_da():
     for k, v in ((1000, 0.32615716787897703), (24500, -0.2746249486071698), (50123, -0.12605059094594556),
                  (95999, -0.016221280211649904)):      # gli stessi numeri di tests/e2e/vettori.test.mjs
         assert y[k, 0] == pytest.approx(v, abs=1e-9)
+
+
+def test_eq_dinamico():
+    """Fermo sotto soglia, si muove sopra, mai oltre il massimo; lontano dalla banda non tocca niente."""
+    t = np.arange(2 * 48000) / 48000
+    b = {"attivo": True, "tipo": "campana", "freq": 3000.0, "gain_db": 0.0, "q": 1.0, "din_db": -6.0, "soglia_db": -30.0}
+    tono = lambda hz, db: (10 ** (db / 20) * np.sin(2 * np.pi * hz * t))[:, None].astype(np.float32)     # noqa: E731
+    dbdi = lambda y, x: 20 * np.log10(np.abs(y[48000:]).max() / np.abs(x[48000:]).max())                # noqa: E731
+    piano, forte = tono(3000, -40), tono(3000, -6)
+    assert np.allclose(e.eq(piano, [b]), piano, atol=1e-7)
+    assert abs(dbdi(e.eq(forte, [b]), forte) + 6) < 0.3
+    assert abs(dbdi(e.eq(forte, [{**b, "din_db": 4.0}]), forte) - 4) < 0.3
+    assert abs(dbdi(e.eq(tono(100, -6), [b]), tono(100, -6))) < 0.1
+    for tipo, dentro, lontano in (("scaffale_basso", 50, 15000), ("scaffale_alto", 15000, 50)):
+        k = {**b, "tipo": tipo, "freq": 800.0}
+        assert dbdi(e.eq(tono(dentro, -6), [k]), tono(dentro, -6)) < -5
+        assert abs(dbdi(e.eq(tono(lontano, -6), [k]), tono(lontano, -6))) < 0.5
+    fermo = {**b, "gain_db": 3.0, "din_db": 0.0}
+    vecchio = {k: v for k, v in fermo.items() if k not in ("din_db", "soglia_db")}
+    assert np.array_equal(e.eq(forte, [fermo]), e.eq(forte, [vecchio]))

@@ -5,7 +5,7 @@ export async function apri() {
   let tutti = await leggi("/lavori?limite=100");
   const progetti = await leggi("/progetti");
   const dentro = h("div", { class: "dentro" }), finiti = h("div", { class: "dentro" });
-  const dove = (l) => l.tipo === "converti" ? `#/converti/${l.progetto_id}` : l.brano_id ? `#/banco/${l.brano_id}` : l.tipo === "trova_brani" ? `#/taglia/${l.sorgente_id}` : l.progetto_id ? `#/progetto/${l.progetto_id}` : null;
+  const dove = (l) => l.tipo === "converti" ? `#/converti/${l.progetto_id}` : l.tipo === "disco" ? `#/disco/${l.progetto_id}` : l.brano_id ? `#/banco/${l.brano_id}` : l.tipo === "trova_brani" ? `#/taglia/${l.sorgente_id}` : l.progetto_id ? `#/progetto/${l.progetto_id}` : null;
   const quanto = (l) => { const s = l.finito - l.iniziato; return l.iniziato && l.finito ? (s < 90 ? `, ${numero(s, 0)} s` : `, ${numero(s / 60, 1)} min`) : ""; };
   const righe = new Map(), POCHI = 12;
   let tuttiFiniti = false;

@@ -273,3 +273,9 @@ kbd { font: inherit; font-weight: 500; }
 .livello-presa { display: block; height: 100%; background: linear-gradient(to right, #4ade80 0 80%, #f6d545 80% 95%, #ff6a5c 95%); clip-path: inset(0 calc(100% - var(--p, 0) * 100%) 0 0); transition: clip-path .1s linear; }
 .ora-presa { font-size: 20px; margin-left: 8px; color: var(--testo2); } .ora-presa.accesa { color: var(--errore); }
 @media (max-width: 760px) { .testata nav.gruppo { overflow-x: auto; overflow-y: hidden; flex: 0 1 auto; min-width: 0; scrollbar-width: none; } .testata nav a { flex: none; } }
+
+/* scaletta del disco */
+.scaletta input[type=number] { width: 76px; text-align: right; }
+.scaletta select { max-width: 260px; }
+@media (max-width: 760px) { .scaletta select { max-width: 100%; } .scaletta td.num input { margin-left: 4px; } }
+.scaletta input:disabled { opacity: .45; }

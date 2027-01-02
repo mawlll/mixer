@@ -16,8 +16,8 @@ from comune.errori import ErroreLavoro
 from comune.schema import BUS
 
 from .io_audio import vuoto
-from .effetti import (FS, Attesa, Catena, Convolutore, Eco, Lettore, Stadio, Volume, arrotonda, entra, impulso_riverbero, livello,
-                      stadi_dinamica, stadi_traccia)
+from .effetti import (FS, Attesa, Catena, Chiave, Convolutore, Eco, Lettore, Stadio, Volume, arrotonda, entra, impulso_riverbero, livello,
+                      comandato, stadi_dinamica, stadi_traccia)
 
 BLOCCO = 5 * FS             # campioni per giro: con molte tracce un giro resta sotto i 2 s fra due chiamate ad `avanza`
 CODA_MAX = 3 * FS
@@ -57,10 +57,10 @@ class _File:
 class _Traccia:
     """Una traccia che esce già trattata, stereo e in pari col brano, un blocco dopo l'altro."""
 
-    def __init__(self, leggi: Lettore, p: dict, inizio: int = 0):
+    def __init__(self, leggi: Lettore, p: dict, inizio: int = 0, chiave: Chiave | None = None):
         self._leggi, self._segno = leggi, -1.0 if p["inverti_fase"] else 1.0
         self._pos = inizio - arrotonda(p["ritardo_ms"] * 48)
-        self.catena = stadi_traccia(p, inizio)
+        self.catena = stadi_traccia(p, inizio, chiave)
         self._scarta = self.catena.lat
 
     def prossimo(self, n: int) -> np.ndarray:
@@ -74,8 +74,21 @@ class _Traccia:
         return y
 
 
-def tratta_traccia(audio: np.ndarray, p: dict, *, avanza: Avanza = muto) -> np.ndarray:
-    """Tutta la catena della traccia (volume, automazione e pan compresi), stereo, lunga uguale. Ignora muto e solo."""
+def _chiave(leggi: Lettore, p: dict, inizio: int = 0) -> Chiave:
+    """La traccia che comanda, com'è registrata ma al suo posto nel tempo. Vuole un lettore tutto suo: i fili sono tanti."""
+    pos = inizio - arrotonda(p["ritardo_ms"] * 48)
+
+    def prossimi(n: int) -> np.ndarray:
+        nonlocal pos
+        x = leggi(pos, n)
+        pos += n
+        return x
+    return prossimi
+
+
+def tratta_traccia(audio: np.ndarray, p: dict, *, comando: tuple[Path, dict] | None = None, avanza: Avanza = muto) -> np.ndarray:
+    """Tutta la catena della traccia (volume, automazione e pan compresi), stereo, lunga uguale. Ignora muto e solo.
+    `comando` = (file, parametri) della traccia che comanda il compressore."""
     audio = np.asarray(audio)
     if audio.ndim == 1:
         audio = audio[:, None]
@@ -88,22 +101,30 @@ def tratta_traccia(audio: np.ndarray, p: dict, *, avanza: Avanza = muto) -> np.n
             y[a - inizio:b - inizio] = entra(audio[a:b])
         return y
 
-    t = _Traccia(leggi, p)
-    fuori = vuoto((n, 2))
-    for i in range(0, n, BLOCCO):
-        fuori[i:i + BLOCCO] = t.prossimo(min(BLOCCO, n - i))
-        avanza(min(1.0, (i + BLOCCO) / n))
-    return fuori
+    capo = _File(comando[0]) if comando else None
+    try:
+        t = _Traccia(leggi, p, chiave=_chiave(capo, comando[1]) if capo else None)
+        fuori = vuoto((n, 2))
+        for i in range(0, n, BLOCCO):
+            fuori[i:i + BLOCCO] = t.prossimo(min(BLOCCO, n - i))
+            avanza(min(1.0, (i + BLOCCO) / n))
+        return fuori
+    finally:
+        if capo:
+            capo.chiudi()
 
 
-def suonano(tracce: dict[str, dict]) -> list[str]:
-    """Le tracce che si sentono: con almeno un «solo», soltanto quelle; il muto vince sempre."""
-    solo = any(t["solo"] for t in tracce.values())
-    return [i for i, t in tracce.items() if not t["mute"] and (t["solo"] or not solo)]
+def suonano(parametri: dict) -> list[str]:
+    """Le tracce che si sentono: con almeno un «solo» (suo o del gruppo), soltanto quelle; il muto vince sempre.
+    Il muto di un gruppo zittisce le sue tracce, mandate comprese."""
+    tracce, bus = parametri["tracce"], parametri["bus"]
+    solo = any(x["solo"] for x in (*tracce.values(), *bus.values()))
+    return [i for i, t in tracce.items() if not t["mute"] and not bus.get(t["bus"], {}).get("mute")
+            and (not solo or t["solo"] or bus.get(t["bus"], {}).get("solo"))]
 
 
-def _bus(p: dict) -> Catena:
-    s: list[Stadio] = stadi_dinamica(p)
+def _bus(p: dict, chiave: Chiave | None = None) -> Catena:
+    s: list[Stadio] = stadi_dinamica(p, chiave)
     if p["gain_db"] != 0:
         s.append(Volume(p["gain_db"], []))
     return Catena(s)
@@ -121,7 +142,7 @@ def mixa(file: dict[int, Path], parametri: dict, da: float = 0.0, a: float | Non
     percorsi = {str(k): v for k, v in file.items()}
     if not percorsi:
         raise ErroreLavoro("il brano non ha tracce")
-    if any(i not in percorsi for i in suonano(tracce)):
+    if any(i not in percorsi for i in suonano(parametri)):
         raise ErroreLavoro("manca il file di una traccia")
     lettori: dict[str, _File] = {}
     try:
@@ -132,7 +153,16 @@ def mixa(file: dict[int, Path], parametri: dict, da: float = 0.0, a: float | Non
         ultimo = brano if a is None else arrotonda(a * FS)
         if ultimo <= primo:
             raise ErroreLavoro("il tratto da mixare è vuoto")
-        attive = [i for i in suonano(tracce) if i in lettori]
+        attive = [i for i in suonano(parametri) if i in lettori]
+        for dove, p in (*((i, tracce[i]) for i in attive), *parametri["bus"].items()):
+            capo = comandato(p)
+            if capo is not None:
+                if str(capo) not in percorsi:
+                    raise ErroreLavoro("manca la traccia che comanda un compressore")
+                lettori["comando " + dove] = _File(percorsi[str(capo)])
+        # con la dissolvenza in uscita il brano finisce dove finiscono le tracce: la coda suonerebbe dopo il silenzio
+        if a is None and ((parametri.get("master") or {}).get("dissolvenza") or {}).get("fine_s"):
+            a = brano / FS
         fuori = _somma(lettori, attive, parametri, primo, ultimo, CODA_MAX if a is None else 0, blocco, avanza, info)
     finally:
         for f in lettori.values():
@@ -143,9 +173,13 @@ def mixa(file: dict[int, Path], parametri: dict, da: float = 0.0, a: float | Non
 def _somma(lettori, attive, parametri, primo, ultimo, coda, blocco, avanza, info) -> np.ndarray:
     tracce = parametri["tracce"]
     partenza = max(0, primo - RINCORSA_MAX)
-    voci = {i: _Traccia(lettori[i], tracce[i], partenza) for i in attive}
+
+    def chiave(dove: str, p: dict) -> Chiave | None:
+        f = lettori.get("comando " + dove)
+        return _chiave(f, tracce[str(comandato(p))], partenza) if f else None
+    voci = {i: _Traccia(lettori[i], tracce[i], partenza, chiave(i, tracce[i])) for i in attive}
     usati = [b for b in BUS if any(tracce[i]["bus"] == b for i in attive)]
-    bus = {b: _bus(parametri["bus"][b]) for b in usati}
+    bus = {b: _bus(parametri["bus"][b], chiave(b, parametri["bus"][b])) for b in usati}
 
     # ogni strada verso il master esce con lo stesso ritardo: chi ne ha meno aspetta
     lat = max((c.lat for c in bus.values()), default=0)

@@ -28,7 +28,8 @@ SPENTO_DB = -60.0                # una mandata o un fader a questo valore = sile
 BUS = ("voci", "batteria", "strumenti")
 DESTINAZIONI = (*BUS, "master")
 STILI = ("naturale", "calda", "moderna")
-FORMATI = ("wav16", "wav24", "flac", "mp3", "tracce_zip")
+FORMATI = ("wav16", "wav24", "cd", "flac", "mp3", "tracce_zip")
+FORMATI_DISCO = ("cd", "wav16_44", "wav24", "flac", "mp3")
 FORMATI_CONVERTI = ("mp3", "m4a", "opus", "ogg", "flac", "wav16", "wav24", "wav32f")
 
 
@@ -81,15 +82,20 @@ def _eq() -> dict:
     return _l("Equalizzatore", 8, _o(
         "Banda", attivo=_b("Attiva", True), tipo=_s("Tipo", TIPI_EQ, "campana"),
         freq=_n("Frequenza", 20, 20000, 1000, "Hz", 1, "log"), gain_db=_n("Guadagno", -18, 18, 0, "dB"),
-        q=_n("Q", 0.1, 18, 1, "", 0.01, "log")))
+        q=_n("Q", 0.1, 18, 1, "", 0.01, "log"),
+        # dinamica: quando in quella zona il suono passa la soglia, la banda si sposta ancora fino a `din_db`. 0 = ferma
+        din_db=_n("Si muove di", -18, 18, 0, "dB"), soglia_db=_n("Soglia", -60, 0, -30, "dB")))
 
 
-def _compressore() -> dict:
-    return _o("Compressore", attivo=_b("Attivo"), soglia_db=_n("Soglia", -60, 0, -18, "dB"),
+def _compressore(comandato: bool = True) -> dict:
+    d = _o("Compressore", attivo=_b("Attivo"), soglia_db=_n("Soglia", -60, 0, -18, "dB"),
               rapporto=_n("Rapporto", 1, 20, 2, ":1"), attacco_ms=_n("Attacco", 0.1, 200, 20, "ms", 0.1, "log"),
               rilascio_ms=_n("Rilascio", 5, 2000, 150, "ms", 1, "log"), ginocchio_db=_n("Ginocchio", 0, 24, 6, "dB"),
               trucco_db=_n("Recupero", -12, 24, 0, "dB"), mix=_n("Miscela", 0, 1, 1, "", 0.01),
               ascolta_da_hz=_n("Ascolta da", 0, 500, 0, "Hz", 1))      # solo il rivelatore; 0 = spento
+    if comandato:       # il rivelatore ascolta un'altra traccia, com'è registrata: prima di filtri, volume e muto
+        d["campi"]["comando_id"] = _nullo(_id("Comandato da"))
+    return d
 
 
 def _saturazione() -> dict:
@@ -120,7 +126,7 @@ TRACCIA = _o(
 
 
 def _bus(nome: str) -> dict:
-    return _o(nome, gain_db=_n("Volume", SPENTO_DB, 12, 0, "dB"), eq=_eq(), compressore=_compressore(),
+    return _o(nome, gain_db=_n("Volume", SPENTO_DB, 12, 0, "dB"), mute=_b("Muto"), solo=_b("Solo"), eq=_eq(), compressore=_compressore(),
               saturazione=_saturazione())
 
 
@@ -139,13 +145,15 @@ PARAMETRI = _o(
            ripetizioni=_n("Ripetizioni", 0, 0.95, 0.3, "", 0.01),
            lpf_hz=_n("Taglia alti", 500, 20000, 5000, "Hz", 10, "log"),
            livello_db=_n("Livello", SPENTO_DB, 12, 0, "dB"), pingpong=_b("Destra e sinistra")),
-    master=_o("Master", eq=_eq(), compressore=_compressore(), saturazione=_saturazione(),
+    master=_o("Master", eq=_eq(), compressore=_compressore(False), saturazione=_saturazione(),
               larghezza=_n("Larghezza", 0, 2, 1, "", 0.01),
               mono_sotto_hz=_n("Mono sotto", 0, 300, 0, "Hz", 1),
               abbina=_o("Abbina al riferimento", attivo=_b("Attivo"), riferimento_id=_nullo(_id("Riferimento")),
                         intensita=_n("Intensità", 0, 1, 0.5, "", 0.01)),
               limiter=_o("Limiter", attivo=_b("Attivo", True), tetto_db=_n("Tetto (picco vero)", -12, 0, -1, "dBTP"),
-                         rilascio_ms=_n("Rilascio", 10, 1000, 100, "ms", 1, "log")),
+                         rilascio_ms=_n("Rilascio", 10, 1000, 100, "ms", 1, "log"),
+                         bande=_s("Bande", (1, 3), 1)),     # 1 = com'erano tutte le versioni fatte prima
+              dissolvenza=_o("Dissolvenze", inizio_s=_n("Entrata", 0, 60, 0, "s"), fine_s=_n("Uscita", 0, 60, 0, "s")),
               lufs=_nullo(_n("Volume percepito finale", -30, -6, -14, "LUFS"), -14.0)),
 )
 
@@ -194,6 +202,12 @@ _RITAGLIO = _o("Ritaglio", sorgente_id=_obbligo(_id("Sorgente")), da=_n("Inizio"
                a=_nullo(_n("Fine", 0, 86400, 0, "s", 0.01)), ruolo=_s("Ruolo", RUOLI, "mix_stereo"),
                nome=_nullo({"tipo": "testo", "nome": "Nome", "max": 120}))
 
+SCALETTA = {"titolo": _obbligo({"tipo": "testo", "nome": "Titolo del disco", "max": 120}),
+            "artista": {"tipo": "testo", "nome": "Artista", "max": 120, "predefinito": ""},
+            "formato": _s("Formato", FORMATI_DISCO, "cd"), "livelli": _s("Livelli fra i brani", ("come_sono", "pari"), "come_sono"),
+            "brani": _obbligo(_l("Brani", 99, _o("Brano", versione_id=_obbligo(_id("Versione")), pausa_s=_n("Pausa prima", 0, 30, 2, "s", 0.1),
+                                                 guadagno_db=_n("Livello", -12, 0, 0, "dB", 0.1)), 1))}
+
 LAVORI: dict[str, dict] = {
     "analizza_sorgente": _o("Analisi", sorgente_id=_obbligo(_id("Sorgente"))),
     "trova_brani": _o("Trova brani", sorgente_id=_obbligo(_id("Sorgente")),
@@ -223,6 +237,7 @@ LAVORI: dict[str, dict] = {
                    qualita=_s("Qualità", ("alta", "media", "bassa"), "alta"),
                    canali=_s("Canali", ("come_sono", "stereo", "mono", "separati", "coppie"), "come_sono"),
                    freq=_s("Frequenza", (0, 44100, 48000, 96000), 0), volume=_b("Volume uniforme")),
+    "disco": _o("Disco", progetto_id=_obbligo(_id("Progetto")), **SCALETTA),
     "esporta": _o("Esporta", versione_id=_obbligo(_id("Versione")), formato=_obbligo(_s("Formato", FORMATI, "wav24"))),
 }
 
@@ -389,6 +404,10 @@ def valida(dati: Any, ruoli: Mapping[int | str, str]) -> dict:
             if punti and all(p and p.get("t") is not None for p in punti):
                 if any(b["t"] <= a["t"] for a, b in zip(punti, punti[1:])):
                     val.sbaglia(f"tracce.{tid}.automazione", "i punti devono essere in ordine di tempo, senza doppioni")
+    for dove, chi, m in [(f"tracce.{i}", i, t) for i, t in fatte.items()] + [(f"bus.{b}", None, x) for b, x in (fuori.get("bus") or {}).items()]:
+        da = ((m or {}).get("compressore") or {}).get("comando_id")
+        if da is not None and (str(da) not in noti or str(da) == chi):
+            val.sbaglia(f"{dove}.compressore.comando_id", "scegli un'altra traccia di questo brano")
     abbina = (fuori.get("master") or {}).get("abbina") or {}
     if abbina.get("attivo") is True and abbina.get("riferimento_id") is None and not val.errori:
         val.sbaglia("master.abbina.riferimento_id", "scegli il riferimento da imitare")
@@ -425,6 +444,13 @@ def valida_lavoro(tipo: str, dati: Any) -> dict:
     return p
 
 
+def valida_scaletta(dati: Any) -> dict:
+    val = _Validatore()
+    p = val.valore(_o("Scaletta", **SCALETTA), dati, "")
+    val.fine()
+    return p
+
+
 def riallinea(parametri: Mapping, ruoli: Mapping[int | str, str]) -> dict:
     """Adatta una versione salvata alle tracce di adesso, poi la convalida.
 
@@ -437,6 +463,10 @@ def riallinea(parametri: Mapping, ruoli: Mapping[int | str, str]) -> dict:
     for tid, ruolo in noti.items():
         if tid not in vecchie:
             p["tracce"][tid] = {**predefiniti_traccia(ruolo), "mute": True}
+    for gruppo in ("tracce", "bus"):        # chi era comandato da una traccia cancellata torna ad ascoltare sé stesso
+        p[gruppo] = {k: ({**m, "compressore": {**m["compressore"], "comando_id": None}}
+                         if str((m.get("compressore") or {}).get("comando_id") or "") not in ("", *noti) else m)
+                     for k, m in (p.get(gruppo) or {}).items()}
     return valida(p, noti)
 
 

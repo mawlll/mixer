@@ -87,8 +87,8 @@ valvola:  t = tanh(0.2);  s = (tanh(g*x + 0.2) - t) / (g*(1 - t*t));   poi s = p
 y = mix*s + (1 - mix)*x
 ```
 - Con `drive_db = 0` la curva c'è comunque (`g = 1`): non è un passaggio trasparente, per quello c'è `attivo`.
-- **Anteprima**: proprio così, alla frequenza di lavoro, ed è questo che contengono i vettori.
-- **Motore**: la parte curva passa da un sovracampionamento 4x a fase lineare: `s = x + giu4(f(su4(x)) - su4(x))`, con ritardo compensato, poi il passa alto della valvola. Differenza udibile solo con molti acuti e molta spinta: l'anteprima ha un po' di aliasing in più. Va detto all'utente.
+- I vettori di `genera.py` contengono proprio questo, alla frequenza di lavoro.
+- **Motore e anteprima** (`audio/finale.js`): la parte curva passa da un sovracampionamento 4x a fase lineare: `s = x + giu4(f(su4(x)) - su4(x))`, con ritardo compensato, poi il passa alto della valvola. Nel browser sono 40 campioni: chi non satura aspetta lo stesso tanto, o le tracce andrebbero fuori tempo.
 
 ## 5. Larghezza (solo 2 canali; mono = invariato)
 ```
@@ -119,7 +119,16 @@ Formule complete in `INTERFACCE.md` §2. Dettagli:
 - Ordine: decadimento, attacco della sala o colpi della stanza (`+=`, dopo il decadimento; un colpo oltre la fine dell'impulso si salta), passa alto, divisione per la radice dell'energia (per canale), zeri del predelay.
 - Eco, un campione `n`: si leggono `wL[n-D]`, `wR[n-D]`, si filtrano (stato per canale) e si ha `eL, eR`; poi si scrivono `wL[n]`, `wR[n]`. Uscita `eL, eR` per il livello.
 
+## 9. Banda che si muove (`din_db` diverso da 0)
+`zona` = quello che la banda prende: passa banda a guadagno 1 per la campana, passa basso o alto del PRIMO ordine per gli scaffali (sommati ridanno il segnale). Rivelatore collegato fra i canali sulla `zona`:
+`o = dB(a) - soglia`, `r = o <= 0 ? 0 : min(|din_db|, 0.75*o)`, smussato come nel compressore, attacco `max(5, 1000/freq)` ms, rilascio 120 ms. `g = lin(segno(din_db)*R)`, `y = x + (g-1)*zona`. Sta dopo le bande ferme.
+
+## 10. Limiter a bande
+Due passa basso a fase lineare, ognuno quattro medie mobili in fila: da 61 campioni (circa 250 Hz) e da 4 (circa 4 kHz). Gravi = il primo, medi = secondo meno primo, acuti = segnale meno secondo. Sommate ridanno il segnale esatto. Dove la somma passa il tetto scende la banda che fa il picco, le altre restano; poi passa comunque il limiter unico, che garantisce il tetto.
+
 ## Vettori di prova
+`tests/vettori/motore/tutti.json` nasce dal motore vero (`genera_motore.py`): limiter, saturazione 4x, bande mobili, compressore comandato, somiglianza. Un campione ogni `passo`.
+
 `tests/vettori/<effetto>_<caso>.json`:
 ```
 {"effetto":"compressore","descrizione":"...","fs":48000,"parametri":{ blocco dello schema },

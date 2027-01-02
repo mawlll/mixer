@@ -436,6 +436,7 @@ def test_ritaglio_corto_o_fuori_si_spiega(brano_pronto):
 def test_archivio_della_versione_prima(studio):
     pid = archivio.progetto_crea("Vecchio")["id"]
     with archivio._leggi() as c:
+        c.execute("ALTER TABLE progetti DROP COLUMN scaletta")
         c.execute("ALTER TABLE caricamenti DROP COLUMN impronta")
         c.execute("PRAGMA user_version=1")
     archivio.prepara()

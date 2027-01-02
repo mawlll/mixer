@@ -31,13 +31,14 @@ Folders and optional settings: copy `.env.esempio` to `.env`.
 | Projects | Import by drag and drop or from a read-only folder. Every file is analysed: loudness, peaks, spectrum, clipping, and whether the file is truncated. |
 | Cut | Opens a whole concert or rehearsal and proposes where the songs are. You check start and end by ear. |
 | Multitrack | Several recordings become one song, up to 64 tracks. Files from different recorders are aligned, clock drift included, with a confidence figure. |
-| Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop. Mono check, correlation and loudness meters. On a phone it shows one part at a time. It also understands phrases such as "voce più avanti". |
+| Console | Volume, pan, equalizer, compressor, gate, de-esser, saturation, sends to reverb and echo, automation, buses and master, with live preview on a loop that goes through loudness and limiter like the final file. Mono check, correlation and loudness meters. On a phone it shows one part at a time. It also understands phrases such as "voce più avanti". |
 | Parts | Separates voice, drums, bass and the rest (Demucs), removes noise, hum and clicks, splits a stereo track into left and right. New tracks are added, the original stays. |
 | Automatic mix | Three versions, natural, warm and modern. Every decision comes with the measurement behind it. |
 | Compare | Versions side by side at matched loudness, also blind. Switch between original and mix while it plays, or hear only the difference. |
 | Record | Records from the computer's audio interfaces, one track per input, while you listen to a mix. Needs the small bridge below. |
 | Convert | MP3, M4A, Opus, OGG, FLAC, WAV; one file per channel or per pair; even loudness without squashing the dynamics. |
-| Export | WAV 24 or 16 bit, FLAC, MP3 320, or the processed tracks in a zip. |
+| Disc | Order, pauses and levels for a whole record. Gives a 44.1 kHz CD image with its CUE sheet, or one numbered file per song. |
+| Export | WAV 24 or 16 bit, WAV at 44.1 kHz, FLAC, MP3 320, or the processed tracks in a zip. |
 
 ## Audio interfaces
 
@@ -60,7 +61,8 @@ Off by default. Set `COMPOSE_PROFILES=fuori` and `ACCESSO_SITO` in `.env`, and p
 
 - Automatic choices follow measurements and rules, not an ear. Treat them as a starting point.
 - Parts taken out of a finished mix keep traces of the others. The program writes how well the separation went.
-- The preview leaves out limiter, final loudness and reference matching: they are in the rendered file only. Preview saturation is not oversampled, so it can sound harsher than the render.
+- Until a render with the same settings exists, the loudness of the preview is an estimate made on the section you play: it can be a decibel or two off. Reference matching is heard only after the first render.
+- The daily safety copy holds projects, versions and mixes. Audio is copied only if you set `MIXAGGIO_COPIE_HOST`. How to restore is in `LEGGIMI.md`.
 - Imported files up to 4 GB. Songs can last up to 24 hours; long ones work from disk, take longer and need tens of GB free in the audio folder.
 - No VST plug-ins.
 
@@ -72,7 +74,7 @@ docker build --target prove -f pannello/Dockerfile -t mixaggio_pannello:prove .
 docker run --rm --network none --tmpfs /tmp:size=4g -v "$PWD":/app:ro mixaggio_operaio:prove python -m pytest -q -p no:cacheprovider tests/test_mixer.py
 ```
 
-`test_api`, `test_archivio`, `test_fuori`, `test_ponte`, `test_schema` and `test_sicurezza` run in `mixaggio_pannello:prove`, the others in `mixaggio_operaio:prove`. Browser tests are in `tests/e2e/` and need Playwright. Code, comments and `INTERFACCE.md` (internal interfaces) are in Italian; `motore/FORMULE.md` holds the formulas shared by the engine and the preview.
+`test_api`, `test_archivio`, `test_copie`, `test_fuori`, `test_ponte`, `test_schema` and `test_sicurezza` run in `mixaggio_pannello:prove`, the others in `mixaggio_operaio:prove`. Browser tests are in `tests/e2e/` and need Playwright. Code, comments and `INTERFACCE.md` (internal interfaces) are in Italian; `motore/FORMULE.md` holds the formulas shared by the engine and the preview.
 
 ## License
 

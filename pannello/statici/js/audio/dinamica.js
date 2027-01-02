@@ -42,13 +42,14 @@ export class Compressore {
     const hz = p.ascolta_da_hz ?? 0;
     if (!(hz > 0)) this.f = null; else if (this.f) this.f.regola("passa_alto", hz); else this.f = new Biquad("passa_alto", hz);
   }
-  passa(canali, n) {
+  /** `chiave`: canali di un'altra traccia che comandano la riduzione al posto di questi. */
+  passa(canali, n, chiave = canali) {
     const { soglia_db: T, ginocchio_db: k } = this.p, { s, ca, cr } = this, tr = this.p.trucco_db, mx = this.p.mix, f = this.f;
     let { R, trucco, mix } = this, massimo = 0, livello = 0;
     for (let i = 0; i < n; i++) {
       let a = 0;
-      if (f) for (let c = 0; c < canali.length; c++) { const m = Math.abs(f.uno(canali[c][i], c)); if (m > a) a = m; }
-      else a = picco(canali, i);
+      if (f) for (let c = 0; c < chiave.length; c++) { const m = Math.abs(f.uno(chiave[c][i], c)); if (m > a) a = m; }
+      else a = picco(chiave, i);
       const o = dB(a) - T;
       const r = 2 * o <= -k ? 0 : 2 * o < k ? s * (o + k / 2) ** 2 / (2 * k) : s * o;
       R = r + (R - r) * (r > R ? ca : cr);
@@ -125,24 +126,41 @@ export class DeEsser {
   }
 }
 
-export class Saturazione {
-  constructor(p) { this.f = new Biquad("passa_alto", 10); this.regola(p); this.g = lin(p.drive_db); this.mix = p.mix; }
-  regola(p) { this.p = p; }
+/** Bande dell'equalizzatore che si muovono da sole: x + (g-1) * zona. Parametri: elenco di bande (solo quelle con din_db). */
+export class EqDinamico {
+  riduzione = 0; livello = -160; bande = []; mosse = [];
+  constructor(p) { this.regola(p); }
+  regola(p) {
+    this.bande = p.map((b, i) => {
+      const w = 2 * Math.PI * b.freq / FS, t = Math.tan(Math.PI * Math.min(b.freq, FS * 0.499) / FS), alfa = Math.sin(w) / (2 * b.q);
+      const c = b.tipo === "campana" ? [alfa / (1 + alfa), 0, -alfa / (1 + alfa), -2 * Math.cos(w) / (1 + alfa), (1 - alfa) / (1 + alfa)]
+        : b.tipo === "scaffale_basso" ? [t / (1 + t), t / (1 + t), 0, (t - 1) / (t + 1), 0] : [1 / (1 + t), -1 / (1 + t), 0, (t - 1) / (t + 1), 0];
+      const era = this.bande[i];
+      return { c, T: b.soglia_db, M: Math.abs(b.din_db), segno: b.din_db > 0 ? 1 : -1, ca: coef(Math.max(5, 1000 / b.freq)), z: era?.z ?? [0, 0, 0, 0], R: era?.R ?? 0 };
+    });
+  }
   passa(canali, n) {
-    const { tipo, mix: mx } = this.p, gx = lin(this.p.drive_db), t = Math.tanh(0.2), f = this.f;
-    let { g, mix } = this;
-    for (let i = 0; i < n; i++) {
-      if (g !== gx) { g += (gx - g) * 0.005; if (Math.abs(gx - g) < 1e-5) g = gx; }
-      if (mix !== mx) { mix += (mx - mix) * 0.005; if (Math.abs(mx - mix) < 1e-5) mix = mx; }
-      for (let c = 0; c < canali.length; c++) {
-        const x = canali[c][i];
-        const s = tipo === "nastro" ? Math.tanh(g * x) / g : tipo === "morbida" ? x / (1 + Math.abs(g * x))
-          : f.uno((Math.tanh(g * x + 0.2) - t) / (g * (1 - t * t)), c);
-        canali[c][i] = mix * s + (1 - mix) * x;
+    const cr = coef(120);
+    this.mosse = [];
+    for (const b of this.bande) {
+      const [b0, b1, b2, a1, a2] = b.c, { z, T, M, segno, ca } = b, C = canali.length;
+      let R = b.R, massimo = 0, y0 = 0, y1 = 0;
+      for (let i = 0; i < n; i++) {
+        let a = 0;
+        for (let c = 0; c < C; c++) {
+          const x = canali[c][i], y = b0 * x + z[2 * c];
+          z[2 * c] = b1 * x - a1 * y + z[2 * c + 1]; z[2 * c + 1] = b2 * x - a2 * y;
+          if (c) y1 = y; else y0 = y;
+          const v = y < 0 ? -y : y; if (v > a) a = v;
+        }
+        const r = Math.min(M, 0.75 * Math.max(0, dB(a) - T));
+        R = r + (R - r) * (r > R ? ca : cr);
+        if (R > massimo) massimo = R;
+        if (R > 1e-9) { const k = lin(segno * R) - 1; canali[0][i] += k * y0; if (C > 1) canali[1][i] += k * y1; }
       }
+      for (let k = 0; k < 4; k++) if (Math.abs(z[k]) < 1e-30) z[k] = 0;
+      b.R = R < 1e-20 ? 0 : R; this.mosse.push(segno * massimo);
     }
-    f.asciuga();
-    this.g = g; this.mix = mix;
   }
 }
 

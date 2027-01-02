@@ -1,4 +1,5 @@
 """Il pannello sotto attacco: si guarda il comportamento, non il codice."""
+import re
 import json
 import socket
 import sqlite3
@@ -171,7 +172,8 @@ def test_nome_del_file_mai_su_disco(c, studio, nome):
     p = archivio.progetto_crea("P")["id"]
     r = c.post(f"/api/progetti/{p}/carica", params={"nome": nome, "totale": 3}, content=b"abc")
     assert r.status_code in (201, 400)
-    fuori = [f.name for f in studio.rglob("*") if f.is_file() and not f.name.startswith("mixaggio.db")]
+    fuori = [f.name for f in studio.rglob("*") if f.is_file() and not f.name.startswith(("mixaggio.db", "caricamenti.lock"))
+             and not (f.parent.name == "_copie" and re.fullmatch(r"\.?[\d-]*studio-[\d-]{17}\.db(-journal)?|stato\.json", f.name))]
     assert set(fuori) <= {"originale.wav"}
 
 

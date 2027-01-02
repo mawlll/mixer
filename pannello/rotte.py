@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from comune import VERSIONE_PROGRAMMA, archivio, gusto, onda, percorsi, schema
+from comune import VERSIONE_PROGRAMMA, archivio, copie, gusto, onda, percorsi, schema
 from comune.errori import ErroreSchema, ErroreUtente, NonTrovato
 
 from . import accesso, caricamenti, eventi, ponte
@@ -81,6 +81,11 @@ def progetto(r, pid):
 @rotta("PATCH", "/progetti/{id}", corpo=True)
 def progetto_cambia(r, pid, corpo):
     return archivio.progetto_modifica(pid, _oggetto(corpo))
+
+
+@rotta("PUT", "/progetti/{id}/scaletta", corpo=True)
+def progetto_scaletta(r, pid, corpo):
+    return archivio.scaletta_scrivi(archivio.id_valido(pid), _oggetto(corpo))
 
 
 @rotta("DELETE", "/progetti/{id}")
@@ -432,6 +437,16 @@ def ponte_comanda(r, corpo):
 @rotta("POST", "/ponte/battito", corpo=True)
 def ponte_battito(r, corpo):
     return ponte.battito(corpo)
+
+
+@rotta("GET", "/copie")
+def copie_elenco(r):
+    return copie.stato()
+
+
+@rotta("POST", "/copie")
+def copie_adesso(r):
+    return 201, copie.copia()
 
 
 @rotta("GET", "/spazio")

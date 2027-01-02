@@ -286,3 +286,65 @@ def test_eq_del_master_resta_sopra_abbina(tmp_path):
     b = spettro(scuro)[1]
     alti, medi = (f > 10000) & (f < 15000), (f > 500) & (f < 2000)
     assert (b - a)[alti].mean() - (b - a)[medi].mean() == pytest.approx(-4, abs=0.5)
+
+
+def _cassa_e_tono(amp=0.9):
+    t = np.arange(8 * FS) / FS
+    k = np.zeros(len(t))
+    for j in range(0, len(t), FS // 2):
+        u = np.arange(min(FS // 2, len(t) - j)) / FS
+        k[j:j + len(u)] += np.sin(2 * np.pi * 55 * u) * np.exp(-u / 0.12) * np.minimum(1, u / 0.002)
+    return np.column_stack([(amp * k + 0.1 * np.sin(2 * np.pi * 3000 * t)).astype(np.float32)] * 2), t
+
+
+def _pompa(y, t):
+    """Di quanti dB si muove il tono a 3 kHz."""
+    fin = np.hanning(960)
+    a = np.abs(np.convolve(y[:, 0] * np.exp(-2j * np.pi * 3000 * t), fin / fin.sum(), "same"))[FS:-FS]
+    return 20 * np.log10(np.percentile(a, 99.5) / np.percentile(a, 0.5))
+
+
+def test_limiter_a_bande_non_pompa():
+    x, t = _cassa_e_tono()
+    p = p_master(lufs=-10.0)
+    una, i1 = m.masterizza(x, p)
+    p["limiter"]["bande"] = 3
+    tre, i3 = m.masterizza(x, p)
+    assert _pompa(una, t) > 3 and _pompa(tre, t) < 0.5
+    assert abs(m.lufs(una) - m.lufs(tre)) < 0.15
+    assert 20 * np.log10(m.picco_vero(tre)) <= p["limiter"]["tetto_db"]
+    assert i3["riduzioni_limiter"][0] > 3 > i3["riduzioni_limiter"][1] and "riduzioni_limiter" not in i1
+
+
+def test_limiter_a_bande_sotto_il_tetto_sempre():
+    for x in cattivi().values() if isinstance(cattivi(), dict) else cattivi():
+        x = x[1] if isinstance(x, tuple) else x
+        p = p_master(lufs=-8.0)
+        p["limiter"]["bande"] = 3
+        y, _ = m.masterizza(x, p)
+        assert np.isfinite(y).all() and 20 * np.log10(max(m.picco_vero(y), 1e-9)) <= p["limiter"]["tetto_db"] + 1e-3
+
+
+def test_bande_si_sommano_e_sono_in_fase():
+    x = musica(3.0)
+    sotto, mezzo = m._dividi(x)
+    assert np.allclose((sotto + (mezzo - sotto) + (x.T - mezzo)).T, x, atol=1e-6)
+    t = np.arange(FS) / FS
+    for hz, banda in ((60, 0), (1000, 1), (12000, 2)):
+        s = np.column_stack([np.sin(2 * np.pi * hz * t)] * 2).astype(np.float32)
+        b, a = m._dividi(s)
+        pezzi = [b[0], a[0] - b[0], s[:, 0] - a[0]]
+        assert np.dot(pezzi[banda], s[:, 0]) / np.dot(s[:, 0], s[:, 0]) > 0.9
+
+
+def test_dissolvenze():
+    x = np.full((6 * FS, 2), 0.25, np.float32) * np.sign(np.sin(np.arange(6 * FS) * 0.05))[:, None].astype(np.float32)
+    p = p_master(lufs=None)
+    p["dissolvenza"] = {"inizio_s": 1.0, "fine_s": 2.0}
+    prima = x.copy()
+    y, _ = m.masterizza(x, p)
+    assert np.array_equal(x, prima) and len(y) == len(x)
+    g = np.abs(y[:, 0]) / 0.25
+    assert g[0] < 1e-6 and g[-1] < 1e-6 and np.allclose(g[FS:4 * FS], 1, atol=1e-5)
+    assert abs(g[FS // 2] - 0.5) < 1e-3 and abs(g[5 * FS] - 0.5) < 1e-3
+    assert (np.diff(g[:FS]) > -1e-6).all() and (np.diff(g[4 * FS:]) < 1e-6).all()

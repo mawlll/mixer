@@ -39,7 +39,7 @@ def pieno(p):
         for n in ("hpf", "lpf", "gate", "compressore", "deesser", "saturazione"):
             t[n]["attivo"] = True
         t["saturazione"]["attivo"] = k % 2 == 0
-        t["eq"] = [{"attivo": True, "tipo": "campana", "freq": 900.0, "gain_db": 4.0, "q": 1.0}]
+        t["eq"] = [{"attivo": True, "tipo": "campana", "freq": 900.0, "gain_db": 4.0, "q": 1.0, "din_db": -5.0, "soglia_db": -35.0}]
         t.update(pan=[-0.5, 0.0, 0.7][k % 3], gain_db=-3.0, larghezza=1.3, ritardo_ms=[-12.0, 0.0, 7.5][k % 3],
                  automazione=[{"t": 0.2, "db": 0.0}, {"t": 1.4, "db": -9.0}])
         t["mandate"] = {"riverbero_db": -12.0, "eco_db": -15.0}
@@ -206,3 +206,51 @@ def test_info_riduzioni(brano):
     mixer.mixa(file, pieno(p), info=info)
     assert set(info["riduzioni"]) == {"1", "2", "3", "voci", "batteria"}
     assert info["riduzioni"]["1"] > 0.5
+
+
+def test_muto_e_solo_dei_gruppi(brano):
+    file, p = brano(TRE)
+    for i, b in (("1", "voci"), ("2", "batteria"), ("3", "batteria")):
+        p["tracce"][i]["bus"] = b
+    assert mixer.suonano(p) == ["1", "2", "3"]
+    p["bus"]["batteria"]["solo"] = True
+    assert mixer.suonano(p) == ["2", "3"]
+    p["tracce"]["1"]["solo"] = True
+    assert mixer.suonano(p) == ["1", "2", "3"]
+    p["bus"]["batteria"]["mute"] = True
+    assert mixer.suonano(p) == ["1"]
+    p["tracce"]["2"]["mandate"]["riverbero_db"] = 0.0
+    q = {**p, "tracce": {"1": p["tracce"]["1"]}}
+    assert np.array_equal(mixer.mixa(file, p, 0.0, 1.0), mixer.mixa({1: file[1]}, q, 0.0, 1.0))
+
+
+def test_compressore_comandato(brano):
+    """Il basso (2) scende sui colpi della cassa (1), anche se la cassa è muta; a blocchi viene uguale."""
+    t = np.arange(4 * FS) / FS
+    cassa = np.where((t % 1.0) < 0.1, 0.8 * np.sin(2 * np.pi * 60 * t), 0.0)[:, None].astype(np.float32)
+    basso = (0.2 * np.sin(2 * np.pi * 220 * t))[:, None].astype(np.float32)
+    file, p = brano({1: ("cassa", cassa), 2: ("basso", basso)})
+    p["tracce"]["1"]["mute"] = True
+    k = p["tracce"]["2"]["compressore"]
+    k.update(attivo=True, soglia_db=-20.0, rapporto=10.0, attacco_ms=2.0, rilascio_ms=100.0, comando_id=1)
+    valida(p, {1: "cassa", 2: "basso"})
+    y = mixer.mixa(file, p, 0.0, 4.0)
+    forza = lambda a, b: float(np.sqrt((y[int(a * FS):int(b * FS)] ** 2).mean()))     # noqa: E731
+    assert forza(1.05, 1.1) < 0.3 * forza(1.8, 1.95) and abs(forza(1.8, 1.95) / forza(2.8, 2.95) - 1) < 0.01
+    assert np.allclose(y, mixer.mixa(file, p, 0.0, 4.0, blocco=7777), atol=1e-6)
+    p["tracce"]["1"]["ritardo_ms"] = 300.0          # chi comanda si sposta: si sposta anche il buco
+    z = mixer.mixa(file, p, 0.0, 4.0)
+    assert np.allclose(z[int(1.3 * FS):2 * FS], y[FS:int(1.7 * FS)], atol=0.25)
+    assert float(np.sqrt((z[int(1.35 * FS):int(1.4 * FS)] ** 2).mean())) < 0.3 * forza(1.8, 1.95)
+    p["tracce"]["1"]["ritardo_ms"] = 0.0            # lo stesso per un gruppo intero
+    k.update(attivo=False)
+    p["bus"][p["tracce"]["2"]["bus"]]["compressore"].update(k, attivo=True)
+    assert np.allclose(mixer.mixa(file, p, 0.0, 4.0), y, atol=1e-6)
+
+
+def test_dissolvenza_in_uscita_senza_coda(brano):
+    file, p = brano(TRE)
+    p["tracce"]["1"]["mandate"]["riverbero_db"] = 0.0
+    lungo = len(mixer.mixa(file, p))
+    p["master"]["dissolvenza"]["fine_s"] = 1.0
+    assert len(mixer.mixa(file, p)) < lungo

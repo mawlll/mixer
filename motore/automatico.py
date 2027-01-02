@@ -730,6 +730,12 @@ class _Versione:
                         ("escursione fra le frasi", escursione, "dB"))
 
     def fasi(self) -> None:
+        for i, (ms, base) in self.ctx["tempi"].items():
+            c = next(c for c in self.canali if c.id == i)
+            self.t(c)["ritardo_ms"] = ms
+            self.motivi(i, "Ritardo", f"tracce.{i}.ritardo_ms", ms, "ms", f"{'aspetta' if ms > 0 else 'anticipa per raggiungere'} «{base}», "
+                        "che sente gli stessi colpi da un'altra distanza: in pari l'attacco è uno solo e i bassi si sommano.",
+                        ("distanza nell'aria", abs(ms) * 0.343, "m") if c.ruolo != "basso" else None)
         for i, corr in self.ctx["controfase"].items():
             c = next(c for c in self.canali if c.id == i)
             self.t(c)["inverti_fase"] = True
@@ -900,6 +906,7 @@ class _Versione:
             perche = f"si voleva {_it(voluto)} LUFS, ma i picchi sono troppo alti: oltre questo punto il limiter si sentirebbe"
         self.motivi("master", "Volume finale", "master.lufs", m["lufs"], "LUFS", perche[0].upper() + perche[1:] + ".", ("picchi sopra il volume medio", distanza, "dB"))
         m["limiter"]["rilascio_ms"] = {"naturale": 200.0, "calda": 150.0, "moderna": 80.0}[self.stile]
+        m["limiter"]["bande"] = 3           # la cassa che arriva al tetto non tira giù voce e piatti
         self.motivi("master", "Limiter", "master.limiter.tetto_db", tetto, "dBTP", "un decibel di margine: gli MP3 e i servizi di ascolto non distorcono.")
 
 
@@ -1006,6 +1013,81 @@ def _estratti(canali: list[Canale]) -> None:
             c.estratto = np.pad(c.estratto, ((0, manca), (0, 0)))
 
 
+_TEMPO_MAX_MS = 15.0         # cinque metri d'aria: oltre non è più un microfono della stessa batteria
+
+
+def _gruppi_vicini(canali: list[Canale]) -> list[tuple[Canale, list[Canale]]]:
+    """(chi fa da riferimento, chi riprende lo stesso suono da vicino): panoramici con cassa e rullante, basso in linea con l'amplificatore."""
+    vere = [c for c in canali if not c.separata and c.estratto is not None]
+    bassi = [c for c in vere if c.ruolo == "basso"]
+    alti = [c for c in vere if c.ruolo == "panoramici"][:1]
+    return ([(a, d) for a in alti if (d := [c for c in vere if c.ruolo in ("cassa", "rullante")])]
+            + ([(bassi[0], bassi[1:])] if len(bassi) > 1 else []))
+
+
+def _distanza(vicino: np.ndarray, lontano: np.ndarray) -> float | None:
+    """Di quanti millisecondi `lontano` sente dopo lo stesso colpo; None se non è sicuro.
+
+    Correlazione sbiancata sulla somma di tanti colpi: il picco stretto viene dall'attacco, non dalla coda che ondeggia.
+    Vale solo se metà dei colpi e l'altra metà danno la stessa risposta."""
+    a, b = vicino.mean(axis=1).astype(np.float64), lontano.mean(axis=1).astype(np.float64)
+    passo = FS // 200
+    forza = np.sqrt(np.add.reduceat(a * a, np.arange(0, len(a), passo)) / passo)
+    salto = np.diff(forza, prepend=0.0)
+    colpi: list[int] = []
+    for k in np.argsort(-salto):
+        if salto[k] < max(1e-5, 0.15 * salto.max()) or len(colpi) >= 60:
+            break
+        if all(abs(k - j) > 24 for j in colpi):                         # 120 ms fra un colpo e l'altro
+            colpi.append(int(k))
+    if len(colpi) < 8:
+        return None
+    lungo, nfft, prima = int(0.045 * FS), 8192, int(0.02 * FS)
+    fin = np.ones(lungo)
+    fin[:96], fin[-480:] = np.linspace(0, 1, 96), np.linspace(1, 0, 480)
+    f = np.arange(nfft // 2 + 1) * FS / nfft
+    banda = np.clip((f - 60) / 60, 0, 1) * np.clip((6000 - f) / 2000, 0, 1)
+    massimo = round(_TEMPO_MAX_MS * 48)
+    croci = []
+    for k in colpi:
+        i = k * passo - prima
+        if i < 0 or i + lungo + massimo > len(a):
+            continue
+        A = sfft.rfft(a[i:i + lungo] * fin, nfft)
+        B = sfft.rfft(b[i:i + lungo + massimo] * np.concatenate((fin[:96], np.ones(lungo + massimo - 576), fin[-480:])), nfft)
+        croci.append(np.conj(A) * B / (np.sqrt((np.abs(A) ** 2).sum() * (np.abs(B) ** 2).sum()) + 1e-20))
+    if len(croci) < 8:
+        return None
+
+    def punto(quali: list) -> tuple[float, float]:
+        C = np.sum(quali, axis=0)
+        r = sfft.irfft(C * banda / (np.abs(C) ** 0.8 + 1e-3 * float(np.abs(C).max()) ** 0.8 + 1e-20), 4 * nfft)
+        zona = np.abs(r[:4 * massimo])                                  # solo in avanti: chi sta vicino sente per primo
+        q = int(zona.argmax())
+        attorno = np.delete(zona, slice(max(0, q - 48), q + 49))        # un millimetro di dubbio non è un secondo picco
+        return q / (4 * 48), float(zona[q] / (attorno.max() + 1e-20))
+    (t, netto), (t1, _), (t2, _) = punto(croci), punto(croci[::2]), punto(croci[1::2])
+    return t if netto > 1.25 and abs(t1 - t) < 0.15 and abs(t2 - t) < 0.15 else None
+
+
+def _tempi(canali: list[Canale]) -> dict[str, tuple[float, str]]:
+    """{id: (ritardo in ms, riferimento)}: chi è vicino aspetta chi è lontano. Sposta anche gli estratti, così tutte le
+    decisioni dopo (fase, maschere, somma di prova) sentono già il suono in pari."""
+    fuori: dict[str, tuple[float, str]] = {}
+    for base, altri in _gruppi_vicini(canali):
+        for c in altri:
+            ms = _distanza(c.estratto, base.estratto)
+            if not ms and base.ruolo == "basso":                        # fra linea e amplificatore non si sa chi arriva prima
+                dopo = _distanza(base.estratto, c.estratto)
+                ms = -dopo if dopo else ms
+            if ms is None or abs(ms) < 0.1:
+                continue
+            ms = round(ms, 2)
+            fuori[c.id] = (ms, base.nome)
+            c.estratto = effetti.fase_ritardo(c.estratto, False, ms)
+    return fuori
+
+
 def _controfasi(canali: list[Canale]) -> dict[str, tuple[float, str]]:
     """Microfoni della stessa batteria, o due riprese dello stesso basso, che sui bassi si cancellano."""
     fuori: dict[str, tuple[float, str]] = {}
@@ -1014,10 +1096,7 @@ def _controfasi(canali: list[Canale]) -> dict[str, tuple[float, str]]:
     def corr(a: Canale, b: Canale) -> float:
         x, y = (sosfilt(f, c.estratto.mean(axis=1)) for c in (a, b))
         return float((x * y).sum() / (math.sqrt(float((x ** 2).sum() * (y ** 2).sum())) + 1e-12))
-    vere = [c for c in canali if not c.separata and c.estratto is not None]
-    bassi = [c for c in vere if c.ruolo == "basso"]
-    for base, altri in ([(c, [d for d in vere if d.ruolo in ("cassa", "rullante")]) for c in vere if c.ruolo == "panoramici"][:1]
-                        + ([(bassi[0], bassi[1:])] if len(bassi) > 1 else [])):
+    for base, altri in _gruppi_vicini(canali):
         for d in altri:
             r = corr(base, d)
             if r < -0.3:
@@ -1074,12 +1153,13 @@ def automix(tracce: list[dict], stili: list[str], riferimento: Path | None = Non
         for c in canali:
             if c.id in seconde:
                 c.ruolo = "ambiente"                    # solo nei conti: il ruolo scritto dall'utente non si tocca
+    tempi = _tempi(canali)
     principali = [c for c in canali if c.ruolo != "ambiente"]
     sale = [c for c in canali if c.ruolo == "ambiente"]
     manca = _che_manca(principali, sale[0]) if principali and sale else None
     contesto = {"manca": manca, "dal_vivo": bool(sale) or any(c.ruolo == "mix_stereo" for c in canali), "separate": any(c.separata for c in canali),
                 "tempo": _tempo([c.estratto for c in canali if c.ruolo in ("cassa", "rullante", "batteria", "panoramici", "mix_stereo")] or [c.estratto for c in canali]),
-                "controfase": _controfasi(canali), "riferimento": None, "riferimento_id": riferimento_id}
+                "tempi": tempi, "controfase": _controfasi(canali), "riferimento": None, "riferimento_id": riferimento_id}
     if riferimento is not None:
         r = Canale("0", "riferimento", "mix_stereo", riferimento, False, "")
         _misura(r, fetta(avanza, 0.85, 0.96))

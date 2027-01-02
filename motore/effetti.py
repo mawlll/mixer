@@ -145,6 +145,33 @@ def _k_deesser(x, alta, spola, soglia, massimo, ca, cr, R):
     return R
 
 
+@njit(cache=True, nogil=True)
+def _k_eqdin(x, coef, soglia, massimo, segno, ca, cr, z, R):
+    b0, b1, b2, a1, a2 = coef
+    canali = x.shape[1]
+    zona = np.empty(canali)
+    for i in range(x.shape[0]):
+        a = 1e-8
+        for c in range(canali):
+            y = b0 * x[i, c] + z[c, 0]
+            z[c, 0] = b1 * x[i, c] - a1 * y + z[c, 1]
+            z[c, 1] = b2 * x[i, c] - a2 * y
+            if abs(z[c, 0]) < _MINUSCOLO:
+                z[c, 0] = 0.0
+            if abs(z[c, 1]) < _MINUSCOLO:
+                z[c, 1] = 0.0
+            zona[c] = y
+            a = max(a, abs(y))
+        r = min(massimo, 0.75 * max(0.0, 20.0 * math.log10(a) - soglia))
+        R = r + (R - r) * (ca if r > R else cr)
+        if R < _MINUSCOLO:
+            R = 0.0
+        k = 10.0 ** (segno * R / 20.0) - 1.0
+        for c in range(canali):
+            x[i, c] += k * zona[c]
+    return R
+
+
 _TV = math.tanh(0.2)
 
 
@@ -292,10 +319,38 @@ class Gate(Stadio):
         return x
 
 
+class EqDinamico(Stadio):
+    """Una banda che si muove da sola: x + (g-1) * zona, dove `zona` è il pezzo di suono attorno a `freq` (un passa banda
+    per la campana, la divisione del primo ordine per gli scaffali). Con g=1 il suono passa identico."""
+    def __init__(self, b: dict):
+        w, t = 2 * math.pi * b["freq"] / FS, math.tan(math.pi * min(b["freq"], FS * 0.499) / FS)
+        if b["tipo"] == "campana":
+            alfa = math.sin(w) / (2 * b["q"])
+            self._c = (alfa / (1 + alfa), 0.0, -alfa / (1 + alfa), -2 * math.cos(w) / (1 + alfa), (1 - alfa) / (1 + alfa))
+        elif b["tipo"] == "scaffale_basso":
+            self._c = (t / (1 + t), t / (1 + t), 0.0, (t - 1) / (t + 1), 0.0)
+        else:
+            self._c = (1 / (1 + t), -1 / (1 + t), 0.0, (t - 1) / (t + 1), 0.0)
+        # un periodo almeno per salire, o il guadagno inseguirebbe la forma dell'onda
+        self._p = (float(b["soglia_db"]), abs(float(b["din_db"])), 1.0 if b["din_db"] > 0 else -1.0,
+                   _coef(max(5.0, 1000.0 / b["freq"])), _coef(120))
+        self._z, self._R = None, 0.0
+
+    def elabora(self, x):
+        if self._z is None:
+            self._z = np.zeros((x.shape[1], 2))
+        self._R = _k_eqdin(x, self._c, *self._p, self._z, self._R)
+        return x
+
+
+Chiave = Callable[[int], np.ndarray]        # dammi i prossimi n campioni di chi comanda, in pari con quello che sto per trattare
+
+
 class Compressore(Stadio):
     """`riduzione` = la massima vista finora, in dB. Con `ascolta_da_hz` il rivelatore sente una copia senza i bassi
-    (passa alto a 12 dB/ottava); il guadagno va sempre sul segnale intero."""
-    def __init__(self, p: dict):
+    (passa alto a 12 dB/ottava); con `chiave` sente un'altra traccia. Il guadagno va sempre sul segnale intero."""
+    def __init__(self, p: dict, chiave: Chiave | None = None):
+        self._chiave = chiave
         hz = p.get("ascolta_da_hz", 0)
         self._f = Biquad(biquad_filtro("passa_alto", hz, 12)) if hz > 0 else None
         self._p = (float(p["soglia_db"]), 1 - 1 / p["rapporto"], float(p["ginocchio_db"]), _coef(p["attacco_ms"]),
@@ -304,7 +359,12 @@ class Compressore(Stadio):
         self.riduzione = 0.0
 
     def elabora(self, x):
-        self._R, m = _k_compressore(x, self._f.elabora(x.copy()) if self._f else x, *self._p, self._R)
+        ascolto = self._chiave(len(x)) if self._chiave else x
+        if self._f:
+            ascolto = self._f.elabora(ascolto.copy())
+        if ascolto.shape[1] != x.shape[1]:
+            ascolto = np.repeat(np.abs(ascolto).max(axis=1, keepdims=True), x.shape[1], axis=1)
+        self._R, m = _k_compressore(x, ascolto, *self._p, self._R)
         self.riduzione = max(self.riduzione, m)
         return x
 
@@ -462,14 +522,20 @@ class Catena(Stadio):
 def stadi_eq(bande: list) -> list[Stadio]:
     c = [biquad(b["tipo"], b["freq"], b["gain_db"], b["q"]) for b in bande
          if b["attivo"] and (b["gain_db"] != 0 or b["tipo"] == "notch")]
-    return [Biquad(c)] if c else []
+    mobili = [EqDinamico(b) for b in bande if b["attivo"] and b.get("din_db") and b["tipo"] != "notch"]
+    return ([Biquad(c)] if c else []) + mobili
 
 
-def stadi_dinamica(p: dict) -> list[Stadio]:
+def comandato(p: dict) -> int | None:
+    """La traccia che comanda il compressore di questo canale, se il compressore è acceso."""
+    return p["compressore"].get("comando_id") if p["compressore"]["attivo"] else None
+
+
+def stadi_dinamica(p: dict, chiave: Chiave | None = None) -> list[Stadio]:
     """eq, compressore, de-esser (se c'è), saturazione: la parte comune a tracce, bus e master."""
     s = stadi_eq(p["eq"])
     if p["compressore"]["attivo"]:
-        s.append(Compressore(p["compressore"]))
+        s.append(Compressore(p["compressore"], chiave))
     if p.get("deesser", {}).get("attivo"):
         s.append(Deesser(p["deesser"]))
     if p["saturazione"]["attivo"] and p["saturazione"]["mix"] > 0:
@@ -514,7 +580,7 @@ def filtro(x: np.ndarray, p: dict, tipo: str) -> np.ndarray:
 
 def eq(x: np.ndarray, bande: list) -> np.ndarray:
     s = stadi_eq(bande)
-    return _intero(s[0], x) if s else x
+    return _intero(Catena(s), x) if s else x
 
 
 def gate(x: np.ndarray, p: dict) -> np.ndarray:
@@ -596,7 +662,7 @@ def eco(x: np.ndarray, p: dict) -> np.ndarray:
     return Eco(p).elabora(np.concatenate((entra(x), np.zeros((coda, 2))))).astype(np.float32)
 
 
-def stadi_traccia(p: dict, inizio: int = 0) -> Catena:
+def stadi_traccia(p: dict, inizio: int = 0, chiave: Chiave | None = None) -> Catena:
     """La catena di una traccia dopo il ritardo (che si fa leggendo il file spostato), fino al pan compreso.
     `inizio` = posizione nel brano del primo campione che entra."""
     s: list[Stadio] = []
@@ -607,7 +673,7 @@ def stadi_traccia(p: dict, inizio: int = 0) -> Catena:
             s.append(Biquad(biquad_filtro(tipo, p[nome]["freq"], p[nome]["pendenza"])))
     if p["gate"]["attivo"]:
         s.append(Gate(p["gate"]))
-    s += stadi_dinamica(p)
+    s += stadi_dinamica(p, chiave)
     if p["gain_db"] != 0 or p["automazione"]:
         s.append(Volume(p["gain_db"], p["automazione"], inizio - sum(q.lat for q in s)))
     s.append(Pan(p["pan"]))

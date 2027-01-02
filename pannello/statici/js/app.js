@@ -6,7 +6,7 @@ import { inviiAperti } from "./carica.js";
 
 const PAGINE = [
   [/^$/, "progetti", "Progetti"], [/^progetto\/(\d+)$/, "progetto", "Progetti"], [/^taglia\/(\d+)$/, "taglia", "Progetti"],
-  [/^banco\/(\d+)(?:\/(\d+))?$/, "banco", "Progetti"], [/^confronto\/(\d+)$/, "confronto", "Progetti"],
+  [/^banco\/(\d+)(?:\/(\d+))?$/, "banco", "Progetti"], [/^confronto\/(\d+)$/, "confronto", "Progetti"], [/^disco\/(\d+)$/, "disco", "Progetti"],
   [/^registra(?:\/(\d+))?$/, "registra", "Registra"], [/^converti(?:\/(\d+))?$/, "converti", "Converti"], [/^lavori$/, "lavori", "Lavori"], [/^impostazioni$/, "impostazioni", "Impostazioni"],
 ];
 const main = document.getElementById("contenuto");
@@ -44,6 +44,7 @@ lavori.addEventListener("chiuso", ({ detail: l }) => {
   if (l.stato === "errore") avvisa(`${NOMI_LAVORI[l.tipo]}: ${l.errore ?? "non riuscita"}`, { tipo: "errore" });
   else if (l.stato === "fatto" && l.tipo !== "analizza_sorgente") {
     if (l.tipo === "converti") { avvisa(`${l.risultato.nome} è pronto`, { tipo: "ok", azione: location.hash.startsWith("#/converti") ? null : { testo: "Apri", fai: () => { location.hash = "#/converti"; } } }); return; }
+    if (l.tipo === "disco") { const via = `#/disco/${l.progetto_id}`; avvisa(`${l.risultato.nome} è pronto`, { tipo: "ok", azione: location.hash === via ? null : { testo: "Apri", fai: () => { location.hash = via; } } }); return; }
     const dove = l.tipo === "trova_brani" ? `#/taglia/${l.sorgente_id}` : l.tipo === "automix" ? `#/confronto/${l.brano_id}` : l.brano_id ? `#/banco/${l.brano_id}` : l.tipo === "dividi_canali" ? `#/progetto/${l.progetto_id}` : null;
     avvisa(`${NOMI_LAVORI[l.tipo]}: fatto`, { tipo: "ok", azione: dove && dove !== location.hash ? { testo: "Apri", fai: () => { location.hash = dove; } } : null });
   }

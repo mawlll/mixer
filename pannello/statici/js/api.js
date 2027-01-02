@@ -27,6 +27,7 @@ export async function chiama(metodo, via, corpo, { segnale } = {}) {
 export const leggi = (via, o) => chiama("GET", via, undefined, o);
 export const crea = (via, corpo = {}) => chiama("POST", via, corpo);
 export const cambia = (via, corpo) => chiama("PATCH", via, corpo);
+export const manda = (via, corpo) => chiama("PUT", via, corpo);
 export const togli = (via) => chiama("DELETE", via);
 
 /** Byte grezzi (audio). `intervallo` = [primo, ultimo compreso]: senza 206 è un errore, non un file intero per sbaglio. */
@@ -44,7 +45,7 @@ export async function sorgentiDi(progettoId) { return leggi(`/progetti/${progett
 // ---------------------------------------------------------------- lavori in tempo reale
 export const NOMI_LAVORI = { analizza_sorgente: "Analisi", trova_brani: "Ricerca dei brani", crea_brano: "Creazione del brano", separa: "Separazione delle parti",
   pulisci: "Pulizia", sottrai: "Sottrazione", automix: "Mix automatico", rendi: "Resa", esporta: "Esportazione",
-  dividi_canali: "Divisione dei canali", dividi_stereo: "Sinistra e destra", converti: "Conversione" };
+  dividi_canali: "Divisione dei canali", dividi_stereo: "Sinistra e destra", converti: "Conversione", disco: "Disco" };
 export const STATI_LAVORI = { in_coda: "in coda", in_corso: "in corso", in_attesa: "in attesa", fatto: "fatto", errore: "errore", annullato: "annullato" };
 export const aperto = (l) => ["in_coda", "in_corso", "in_attesa"].includes(l.stato);
 

@@ -446,3 +446,42 @@ def test_soglia_sui_colpi_sentiti():
          "ascolta_da_hz": 100.0}
     soglia, tolti, _ = automatico._cerca_soglia(x[:, None].astype(np.float32), p, 1.0)
     assert tolti == pytest.approx(1.0, abs=0.15) and -30 < soglia < -18, (soglia, tolti)
+
+
+def _batteria(distanze, seme=3):
+    """Cassa e rullante da vicino, panoramici che li sentono dopo, con rimbalzi della stanza, piatti e fruscio."""
+    r = np.random.default_rng(seme)
+    n = 20 * FS
+    vicini = {}
+    for nome, hz, dec, passo, sfasa in (("cassa", 55, 0.12, 1.0, 0.0), ("rullante", 190, 0.08, 1.0, 0.5)):
+        x = np.zeros(n)
+        for j in range(20):
+            i, u = int((j * passo + sfasa + r.uniform(-.01, .01) + 0.1) * FS), np.arange(FS // 3) / FS
+            if i + len(u) < n:
+                x[i:i + len(u)] += r.uniform(.6, 1) * (np.sin(2 * np.pi * hz * u) * np.exp(-u / dec) + 0.5 * r.standard_normal(len(u)) * np.exp(-u / 0.006))
+        vicini[nome] = x
+    sopra = 0.02 * r.standard_normal(n)
+    for nome, ms in distanze.items():
+        for quanto, piu in ((0.4, 0.0), (0.12, 3.1), (0.1, 7.3), (-0.08, 11.9)):
+            d = round((ms + piu) * 48)
+            sopra[d:] += quanto * vicini[nome][:n - d]
+    con_rientri = {"cassa": vicini["cassa"] + 0.08 * vicini["rullante"], "rullante": vicini["rullante"] + 0.1 * vicini["cassa"]}
+    return [automatico.Canale(str(i), k, k, None, False, str(i), estratto=x[:, None].astype(np.float32))
+            for i, (k, x) in enumerate({**con_rientri, "panoramici": sopra}.items())]
+
+
+def test_microfoni_della_batteria_in_pari():
+    canali = _batteria({"cassa": 5.2, "rullante": 3.4})
+    prima = {c.id: c.estratto.copy() for c in canali}
+    t = automatico._tempi(canali)
+    assert abs(t["0"][0] - 5.2) < 0.06 and abs(t["1"][0] - 3.4) < 0.06, t
+    somma = lambda c: float((sosfilt(butter(2, [40, 250], "bandpass", fs=FS, output="sos"), (c[0] + 2 * c[2])[:, 0]) ** 2).sum())     # noqa: E731
+    assert somma([c.estratto for c in canali]) > somma([prima[c.id] for c in canali])
+
+
+def test_tempi_non_inventati():
+    """Due suoni senza niente in comune, o già in pari: nessun ritardo."""
+    canali = _batteria({"cassa": 5.2, "rullante": 3.4})
+    canali[2].estratto = np.random.default_rng(9).standard_normal(canali[2].estratto.shape).astype(np.float32) * 0.1
+    assert automatico._tempi(canali) == {}
+    assert automatico._tempi(_batteria({"cassa": 0.0, "rullante": 0.0})) == {}

@@ -38,7 +38,7 @@ export class GraficoEq {
     if (eq.length >= d.max) return;
     const c = d.elemento.campi;
     this.banda = eq.length;
-    this.stato.imposta([...this.via, "eq"], [...eq, { attivo: true, tipo: "campana", freq: arrotonda(freq, c.freq), gain_db: arrotonda(gain, c.gain_db), q: 1 }], `${this.chi}, nuova banda`);
+    this.stato.imposta([...this.via, "eq"], [...eq, { attivo: true, tipo: "campana", freq: arrotonda(freq, c.freq), gain_db: arrotonda(gain, c.gain_db), q: 1, din_db: 0, soglia_db: c.soglia_db.predefinito }], `${this.chi}, nuova banda`);
     this.suScelta(this.banda);
     this.punti.querySelector(`[data-banda="${this.banda}"]`)?.focus();
   }
@@ -150,8 +150,21 @@ export class GraficoEq {
     c.beginPath();
     for (let x = 0; x <= w; x += 2) { const fr = Math.min(xf(x, w), 23000), db = f.reduce((s, b) => s + rispostaDb(b, fr), 0); c.lineTo(x, limita(y(db), -4, a + 4)); }
     c.strokeStyle = k.accento; c.lineWidth = 2; c.lineJoin = "round"; c.stroke();
+    // bande che si muovono: tratteggio = fin dove arrivano, linea rossa = dove sono adesso
+    const mobili = p.eq.filter((b) => b.attivo && b.din_db && b.tipo !== "notch");
+    if (!mobili.length) return;
+    const r = this.anteprima.catenaDi?.(this.via[0] === "master" ? "master" : this.via[1])?.riduzioni.eqdin, ora = r?.mosse && performance.now() - r.quando < 200 ? r.mosse : null;
+    const linea = (quanto) => { c.beginPath(); for (let x = 0; x <= w; x += 3) { const fr = Math.min(xf(x, w), 23000); c.lineTo(x, limita(y(f.reduce((q, b) => q + rispostaDb(b, fr), 0) + mobili.reduce((q, b, i) => q + mossaDb(b, quanto(b, i), fr), 0)), -4, a + 4)); } c.stroke(); };
+    c.strokeStyle = k.rosso; c.lineWidth = 1.5; c.setLineDash([4, 4]); linea((b) => b.din_db); c.setLineDash([]);
+    if (ora) linea((b, i) => ora[i] ?? 0);
   }
   butta() { this.tela.butta(); }
+}
+
+/** Quanto sposta, a `f`, una banda dinamica che si è mossa di `db` (motore: EqDinamico). */
+function mossaDb(b, db, f) {
+  const k = 10 ** (db / 20) - 1, t = b.tipo === "campana" ? b.q * (f / b.freq - b.freq / f) : b.tipo === "scaffale_basso" ? f / b.freq : -b.freq / f, d = 1 + t * t;
+  return 10 * Math.log10((1 + k / d) ** 2 + (k * t / d) ** 2);
 }
 
 /** Curva del compressore (o soglia del gate) con il pallino del livello che arriva, in diretta. */

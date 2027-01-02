@@ -37,7 +37,8 @@ T = {
     ("Confronto", "Le versioni una accanto all'altra a volume pari, anche alla cieca. Mentre suona passi dall'originale al mix all'istante, oppure senti solo la differenza."),
     ("Registra", "Dalle schede audio del computer, una traccia per ingresso, anche mentre ascolti un mix in cuffia."),
     ("Converti", "MP3, M4A, Opus, OGG, FLAC, WAV. Un file per canale o ogni due canali, volume uniforme senza schiacciare la dinamica."),
-    ("Esporta", "WAV a 24 o 16 bit, FLAC, MP3 320, oppure le tracce trattate in uno zip.")]),
+    ("Disco", "Ordine, pause e livelli dei brani. Esce un'immagine per CD a 44,1 kHz col suo CUE, oppure un file per brano."),
+    ("Esporta", "WAV a 24 o 16 bit, WAV a 44,1 kHz, FLAC, MP3 320, oppure le tracce trattate in uno zip.")]),
   ("schermate", "La finestra vera", "Banco, confronto, registrazione e convertitore.", None),
   ("installazione", "Installazione", "Tre comandi, poi si apre nel browser.", [
     ("Cosa serve", "Docker con Compose, processore a 64 bit x86 (Intel o AMD) e una decina di GB liberi. La scheda grafica non viene usata."),
@@ -59,11 +60,11 @@ T = {
     ("Originali al sicuro", "La cartella delle registrazioni è montata in sola lettura. Si lavora su copie, e ogni salvataggio è una versione nuova."),
     ("Cestino", "Quello che togli va nel cestino e si può rimettere a posto."),
     ("Da fuori casa", "Spento di serie. Se lo accendi serve una password scelta dal computer dello studio: non ne esiste una di partenza. Da internet non si accendono i microfoni."),
-    ("Copia di sicurezza", "Il programma non la fa da solo. Servono i file audio e il volume mixaggio_dati.")]),
+    ("Copia di sicurezza", "Ogni giorno si copia da solo l'archivio: progetti, versioni, mix. L'audio si copia solo se scegli un altro disco in .env.")]),
   ("limiti", "Limiti", "Quello che non fa, detto prima.", [
     ("Non ha orecchie", "Il mix automatico segue misure e regole. È un punto di partenza da ascoltare e correggere."),
     ("Parti separate", "Quelle ricavate da un file già mescolato hanno residui delle altre. Accanto alla traccia c'è scritto quanto la separazione è riuscita."),
-    ("Anteprima", "Limiter, volume finale e somiglianza al riferimento si sentono solo nel file reso. La saturazione in anteprima può suonare più aspra."),
+    ("Anteprima", "Passa da limiter e volume finale come il file. Finché non c'è una resa, il volume è una stima sul tratto che suona: può scostarsi di un decibel o due. La somiglianza al riferimento si sente dopo la prima resa."),
     ("File", "Fino a 4 GB l'uno. I brani arrivano a 24 ore: quelli molto lunghi chiedono più tempo e spazio su disco."), ("Plugin", "Niente VST."), ("Lingua", "L'interfaccia è in italiano.")]),
   ("codice", "Open source", "Codice pubblico, licenza GPL-3.0.", [
     ("Il codice", ("link", CODICE, "È su GitHub, con le prove automatiche e le formule di ogni effetto.")),
@@ -98,7 +99,8 @@ T = {
     ("Compare", "Versions side by side at matched loudness, also blind. Switch between original and mix while it plays, or hear only the difference."),
     ("Record", "From the computer's audio interfaces, one track per input, also while you listen to a mix on headphones."),
     ("Convert", "MP3, M4A, Opus, OGG, FLAC, WAV. One file per channel or per pair, even loudness without squashing the dynamics."),
-    ("Export", "24 or 16 bit WAV, FLAC, MP3 320, or the processed tracks in a zip.")]),
+    ("Disc", "Order, pauses and levels of the songs. Gives a 44.1 kHz CD image with its CUE sheet, or one file per song."),
+    ("Export", "24 or 16 bit WAV, WAV at 44.1 kHz, FLAC, MP3 320, or the processed tracks in a zip.")]),
   ("screenshots", "The real window", "Console, comparison, recording and converter.", None),
   ("install", "Install", "Three commands, then it opens in the browser.", [
     ("What you need", "Docker with Compose, a 64-bit x86 processor (Intel or AMD) and about ten GB of free space. The graphics card is not used."),
@@ -120,11 +122,11 @@ T = {
     ("Originals are safe", "The recordings folder is mounted read-only. Work happens on copies, and every save is a new version."),
     ("Trash", "What you remove goes to the trash and can be put back."),
     ("From outside", "Off by default. If you turn it on you need a password chosen from the studio computer: there is no default one. Microphones cannot be opened from the internet."),
-    ("Backup", "The program does not make one by itself. You need the audio files and the mixaggio_dati volume.")]),
+    ("Backup", "The archive (projects, versions, mixes) is copied every day by itself. Audio is copied only if you choose another disk in .env.")]),
   ("limits", "Limits", "What it does not do, said up front.", [
     ("It has no ears", "The automatic mix follows measurements and rules. It is a starting point to listen to and correct."),
     ("Separated parts", "Parts taken out of a finished mix keep traces of the others. Next to the track you read how well the separation went."),
-    ("Preview", "Limiter, final loudness and reference matching are heard in the rendered file only. Preview saturation can sound harsher."),
+    ("Preview", "It goes through limiter and final loudness like the file. Until a render exists, loudness is an estimate on the section you play: it can be a decibel or two off. Reference matching is heard after the first render."),
     ("Files", "Up to 4 GB each. Songs can last up to 24 hours; very long ones need more time and disk space."), ("Plug-ins", "No VST."), ("Language", "The interface is in Italian.")]),
   ("source", "Open source", "Public code, GPL-3.0 license.", [
     ("The code", ("link", CODICE, "It is on GitHub, with the automated tests and the formulas of every effect.")),

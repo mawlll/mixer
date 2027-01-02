@@ -13,7 +13,7 @@ export async function apri([id]) {
   const sc = await schema();
   let p = await leggi(`/progetti/${id}`), elencoInvii = null;
   const scelte = new Set();
-  const titolo = h("h1"), nota = h("p", { class: "nota" }), corpoS = h("div", { class: "dentro" }), corpoB = h("div", { class: "dentro" }), barraScelte = h("div", { class: "azioni" });
+  const titolo = h("h1"), nota = h("p", { class: "nota" }), corpoS = h("div", { class: "dentro" }), corpoB = h("div", { class: "dentro" }), barraScelte = h("div", { class: "azioni" }), azioniB = h("div", { class: "azioni" });
   const ruoli = Object.entries(sc.ruoli).map(([k, r]) => [k, r.nome]);
 
   async function carica() { p = await leggi(`/progetti/${id}`); mostra(); }
@@ -165,6 +165,7 @@ export async function apri([id]) {
   }
   function ridisegna() {
     titolo.textContent = p.nome; nota.textContent = p.nota; nota.hidden = !p.nota;
+    svuota(azioniB, p.brani.some((b) => b.stato === "pronto" && b.n_versioni) && pulsante("Prepara il disco", () => { location.hash = `#/disco/${id}`; }));
     svuota(corpoB, p.brani.length ? h("table", { class: "elenco" }, h("thead", null, h("tr", null, ["Nome", "Durata", "Stato", "Aggiornato", ""].map((x) => h("th", { class: x === "Durata" ? "num" : "" }, x)))), h("tbody", null, p.brani.map(rigaBrano)))
       : h("p", { class: "vuoto" }, "Un brano nasce da un pezzo di registrazione. Apri una registrazione con Taglia, segna inizio e fine e crealo da lì."));
     svuota(corpoS, deposito, elencoInvii, barraScelte, p.sorgenti.length > 0 && h("table", { class: "elenco" }, testaS, h("tbody", null, p.sorgenti.map(rigaSorgente))));
@@ -177,7 +178,7 @@ export async function apri([id]) {
   };
   lavori.addEventListener("lavoro", suLavoro);
   pagina.append(h("div", { class: "capo" }, h("div", { class: "titoli" }, titolo, nota), pulsante("Nome e nota", conCura(async () => { const d = await modificaDati("Progetto", p); if (d) { await cambia(`/progetti/${id}`, d); await carica(); } }))),
-    h("section", { class: "sezione" }, h("header", null, h("h2", null, "Brani")), corpoB), h("section", { class: "sezione" }, h("header", null, h("h2", null, "Registrazioni")), corpoS));
+    h("section", { class: "sezione" }, h("header", null, h("h2", null, "Brani"), azioniB), corpoB), h("section", { class: "sezione" }, h("header", null, h("h2", null, "Registrazioni")), corpoS));
   mostra();
   return { titolo: p.nome, el: pagina, chiudi() { lavori.removeEventListener("lavoro", suLavoro); clearTimeout(attesa); for (const i of invii.get(id) ?? []) i.removeEventListener("cambia", passo); } };
 }

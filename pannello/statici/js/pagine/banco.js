@@ -104,7 +104,7 @@ export async function apri([id, versioneId]) {
   function impostaTratto(x, y) {
     const l = limita(y - x, 1, Math.min(MAX, D));
     da = limita(x, 0, D - l); a = da + l;
-    audio.tratto(da, a); mostraTratto(); onda.chiedi();
+    audio.tratto(da, a); mostraTratto(); onda.chiedi(); stimaScarto();
   }
   const vicino = (x, y) => (automazione() ?? []).findIndex((q) => Math.hypot(onda.x(q.t) - x, yDi(q.db, onda.tela.alto) - y) < 11);
   function mettiPunto(t, db) {
@@ -161,19 +161,21 @@ export async function apri([id, versioneId]) {
   const bAuto = pulsante("Togli l'automazione", () => { scriviAuto([]); punto = -1; }, { tipo: "piatto" });
   const mostraAuto = () => { bAuto.hidden = !automazione()?.length; bDisegna.disabled = !tracciaDi(scelto); };
   const volume = h("input", { type: "range", min: -30, max: 6, step: 1, value: 0, "aria-label": "Volume d'ascolto, non tocca il mix", su: { input: () => audio.volumeAscolto(volume.valueAsNumber <= -30 ? 0 : 10 ** (volume.valueAsNumber / 20)) } });
-  const tastoSala = (testo, titolo, fai) => { const b = h("button", { type: "button", class: "tasto solo-t", "aria-pressed": "false", title: titolo, su: { click: () => { const v = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", String(v)); fai(v); } } }, testo); return b; };
-  const bMono = tastoSala("Mono", "Ascolta la somma di sinistra e destra, come da un telefono. Non tocca il mix", (v) => audio.inMono(v)), bAttenua = tastoSala("\u221220 dB", "Abbassa l'ascolto di 20 dB. Non tocca il mix", (v) => audio.attenua(v));
+  const tastoSala = (testo, titolo, fai, classe = "solo-t") => { const b = h("button", { type: "button", class: `tasto ${classe}`, "aria-pressed": "false", title: titolo, su: { click: () => { const v = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", String(v)); fai(v); } } }, testo); return b; };
+  const bFinale = tastoSala("Finale", "Ascolta come il file finito: volume e limiter della resa. Spento, senti il mix com'è prima", (v) => { audio.comeIlFile(v); mostraAudio(); }, "acceso"), bMono = tastoSala("Mono", "Ascolta la somma di sinistra e destra, come da un telefono. Non tocca il mix", (v) => audio.inMono(v)), bAttenua = tastoSala("\u221220 dB", "Abbassa l'ascolto di 20 dB. Non tocca il mix", (v) => audio.attenua(v));
+  bFinale.setAttribute("aria-pressed", "true");
   function mostraAudio() {
     const attivo = audio.suona || audio.vuole;
     svuota(bSuona, ...pulsante(audio.suona ? "Ferma" : audio.vuole ? "Carico" : "Ascolta", null, { icona: attivo ? "ferma" : "suona" }).childNodes);
-    nota.title = audio.carica ? "" : "Limiter, volume finale e abbinamento ci sono nella resa, non nell'anteprima";
+    nota.title = audio.carica ? "" : audio.finale ? "Volume finale e limiter sono quelli del file. Il volume si stima sul tratto che suona, finché questa versione non ha una resa" : "Senti il mix prima del volume finale e del limiter";
     nota.classList.toggle("quieta", !audio.carica);
-    nota.textContent = audio.carica ? `Carico le tracce: ${audio.caricate} di ${audio.daCaricare}` : "Anteprima senza limiter";
+    nota.textContent = audio.carica ? `Carico le tracce: ${audio.caricate} di ${audio.daCaricare}` : audio.finale ? "Come il file finale" : "Senza volume finale e limiter";
     ora.textContent = tempo(audio.posizione(), true);
     if (attivo) gira(); else { disegnaVivi(); }
     onda.chiedi();
   }
 
+  let chiuso = false;
   // ================================================================ misuratori e fotogrammi
   const misuratori = [], vivi = new Set();              // vivi: grafici del dettaglio da ridisegnare mentre suona
   let giro = 0, conta = 0;
@@ -209,6 +211,31 @@ export async function apri([id, versioneId]) {
       piccoVivo.classList.toggle("testo-errore", piccoMax > 1);
     }
     for (const g of vivi) g();
+  }
+  /** Quanto il brano intero è più forte del tratto in ciclo, dalle forme d'onda e dai fader: il volume finale si regola sul brano, non sul tratto. */
+  const sagome = new Map();
+  let attesaScarto = 0;
+  function stimaScarto() {
+    clearTimeout(attesaScarto);
+    attesaScarto = setTimeout(async () => {
+      const t = brano.tracce.filter((x) => audio.udibile(x.id));
+      try {
+        await Promise.all(t.map(async (x) => { if (!sagome.has(x.id)) sagome.set(x.id, await leggi(`/tracce/${x.id}/picchi?punti=2000`)); }));
+      } catch { return; }             // senza sagome si stima sul tratto e basta
+      if (chiuso) return;
+      const n = 2000, e = new Float64Array(n);
+      for (const x of t) { const o = sagome.get(x.id), g = 10 ** (stato.leggi(["tracce", x.id, "gain_db"]) / 10), m = o.max[0].length; for (let i = 0; i < n; i++) { const k = Math.min(m - 1, Math.floor(i / n * D / o.durata_s * m)); if (i / n * D < o.durata_s) for (let c = 0; c < o.max.length; c++) e[i] += g / o.max.length * (o.max[c][k] - o.min[c][k]) ** 2; } }
+      const media = (v) => v.reduce((q, y) => q + y, 0) / (v.length || 1), forza = (v) => { const s = media(v) / 10; return media(v.filter((y) => y >= s)); };
+      const tutto = forza(e), pezzo = forza(e.slice(Math.floor(da / D * n), Math.max(Math.floor(da / D * n) + 1, Math.ceil(a / D * n))));
+      audio.volumeFinale.scarto = tutto > 0 && pezzo > 0 ? limita(10 * Math.log10(tutto / pezzo), -6, 30) : 0;
+    }, 400);
+  }
+  /** L'ultima resa di questa versione sa il guadagno esatto (finché non si tocca niente) e la curva di «abbina». */
+  function usaResa() {
+    const r = versioni.find((v) => v.id === versione.id)?.rese?.filter((x) => typeof x.misure?.guadagno_db === "number").sort((x, y) => x.creato - y.creato).at(-1);
+    // le rese fatte prima della 1.4 non hanno la curva: il loro guadagno da solo darebbe un volume sbagliato, meglio la stima
+    const intero = r && (r.misure.abbina || !stato.leggi(["master", "abbina", "attivo"]));
+    audio.resaNota(r && { guadagno_db: stato.sporco || !intero ? null : r.misure.guadagno_db, abbina: r.misure.abbina });
   }
   function gira() {
     cancelAnimationFrame(giro);
@@ -262,7 +289,8 @@ export async function apri([id, versioneId]) {
         corsa(f, livello(i, t.id)), f.casella, nomeCanale(t.id, t.nome));
     }), BUS.map((b, i) => {
       const f = fissi.fader(["bus", b, "gain_db"], `Bus ${NOMI_BUS[b].toLowerCase()}`);
-      return h("div", { class: `canale gruppo-b ${i ? "" : "primo-b"}`, dati: { chi: b }, role: "group", "aria-label": `Bus ${NOMI_BUS[b].toLowerCase()}` }, spie(["bus", b], SPIE.slice(2)), h("span"), h("span"), corsa(f, livello(n + i, b)), f.casella, nomeCanale(b, NOMI_BUS[b]));
+      return h("div", { class: `canale gruppo-b ${i ? "" : "primo-b"}`, dati: { chi: b }, role: "group", "aria-label": `Bus ${NOMI_BUS[b].toLowerCase()}` }, spie(["bus", b], SPIE.slice(2)), h("span"),
+        h("div", { class: "tasti" }, fissi.interruttore(["bus", b, "mute"], "M", { chi: `Bus ${NOMI_BUS[b].toLowerCase()}`, titolo: "Muto: zittisce tutte le tracce del gruppo", classe: "muto" }), fissi.interruttore(["bus", b, "solo"], "S", { chi: `Bus ${NOMI_BUS[b].toLowerCase()}`, titolo: "Solo: si sentono le tracce del gruppo", classe: "solo-t" })), corsa(f, livello(n + i, b)), f.casella, nomeCanale(b, NOMI_BUS[b]));
     }), ["riverbero", "eco"].map((b) => {
       const f = fissi.fader([b, "livello_db"], NOMI_BUS[b]);
       return h("div", { class: "canale gruppo-b", dati: { chi: b }, role: "group", "aria-label": NOMI_BUS[b] }, h("span"), h("span"), h("div", { class: "tasti" }, acceso([b, "attivo"], NOMI_BUS[b], fissi)), corsa(f), f.casella, nomeCanale(b, NOMI_BUS[b]));
@@ -271,7 +299,7 @@ export async function apri([id, versioneId]) {
     canali.scrollLeft = dove;
     segnaScelto(); zitti();
   }
-  function zitti() { for (const t of brano.tracce) { audio.p = stato.radice; canali.querySelector(`[data-chi="${t.id}"]`)?.classList.toggle("zitto", !audio.udibile(t.id)); } }
+  function zitti() { for (const t of brano.tracce) { audio.p = stato.radice; canali.querySelector(`[data-chi="${t.id}"]`)?.classList.toggle("zitto", !audio.udibile(t.id)); } for (const b of BUS) canali.querySelector(`[data-chi="${b}"]`)?.classList.toggle("zitto", !!stato.leggi(["bus", b]).mute); }
   const segnaScelto = () => { for (const c of canali.children) c.classList.toggle("scelto", c.dataset.chi === String(scelto)); };
   function scegli(chi, porta = true) {
     if (chi !== scelto) stato.finisci();
@@ -303,12 +331,24 @@ export async function apri([id, versioneId]) {
   }
   const curva = (via, tipo, nome) => { const c = new Curva({ leggi: () => stato.leggi(via), tipo, catena: () => audio.catenaDi(scelto), nome }); vivi.add(() => c.passo()); legami.segui(via, () => c.tela.chiedi()); daButtare.push(c); return c.el; };
   const tipoSat = (via, chi) => legami.scelta([...via, "tipo"], [["nastro", "Nastro"], ["valvola", "Valvola"], ["morbida", "Morbida"]], `${chi}, tipo di saturazione`);
-  const compressore = (via, chi) => modulo("Compressore", [...via, "compressore"], chi, "rosso", [["soglia_db"], ["rapporto"], ["attacco_ms"], ["rilascio_ms"], ["ginocchio_db"], ["trucco_db"], ["mix"], ["ascolta_da_hz"]], { davanti: curva([...via, "compressore"], "compressore", "Curva del compressore"), largo: true, gr: "compressore" });
+  /** Chi comanda il compressore: il canale stesso o un'altra traccia (la cassa che fa posto nel basso). */
+  function comando(via, chi) {
+    if (via[0] === "master") return null;
+    const v = [...via, "compressore", "comando_id"], altre = brano.tracce.filter((t) => t.id !== scelto);
+    const s = h("select", { "aria-label": `${chi}, chi comanda il compressore`, title: "Il compressore ascolta questa traccia, com'è registrata, anche se è muta", su: { change: () => stato.imposta(v, s.value ? Number(s.value) : null, `${chi}, comando del compressore`) } },
+      h("option", { value: "" }, "Comandato da sé"), altre.map((t) => h("option", { value: t.id }, `Da ${t.nome}`)));
+    legami.segui(v, (x) => { s.value = x ?? ""; });
+    return s;
+  }
+  const compressore = (via, chi) => modulo("Compressore", [...via, "compressore"], chi, "rosso", [["soglia_db"], ["rapporto"], ["attacco_ms"], ["rilascio_ms"], ["ginocchio_db"], ["trucco_db"], ["mix"], ["ascolta_da_hz"]], { davanti: curva([...via, "compressore"], "compressore", "Curva del compressore"), testa: comando(via, chi), largo: true, gr: "compressore" });
   const saturazione = (via, chi) => modulo("Saturazione", [...via, "saturazione"], chi, "ocra", [["drive_db"], ["mix"]], { testa: tipoSat([...via, "saturazione"], chi) });
 
   function equalizzatore(via, chi) {
     const banda = h("div", { class: "banda" }), numeri = h("div", { class: "gruppo" });
     let interni = legami.figlio();
+    const di = (classe, m) => { m.classList.add(classe); return m; };
+    // schermi bassi: le manopole del movimento prendono il posto delle altre
+    const bMossa = h("button", { type: "button", class: "tasto acceso scambia", "aria-pressed": "false", title: "Mostra le manopole della banda che si muove da sola quando il suono passa la soglia", su: { click: () => { const v = sezione.toggleAttribute("data-mossa"); bMossa.setAttribute("aria-pressed", String(v)); } } }, "Si muove");
     const g = new GraficoEq({ stato, schema: sc, via, chi, anteprima: audio, scelta: bandaScelta, tinta: tracciaDi(scelto) && tintaDi(tracciaDi(scelto).ruolo), suScelta: (i) => { bandaScelta = i; mostraBanda(); } });
     daButtare.push(g);
     let forma = "";
@@ -320,14 +360,16 @@ export async function apri([id, versioneId]) {
       svuota(numeri, eq.map((_, i) => h("button", { type: "button", class: "tasto", "aria-pressed": String(i === g.banda), "aria-label": `Banda ${i + 1}`, su: { click: () => g.scegli(i) } }, String(i + 1))),
         pulsante("Aggiungi una banda", () => g.aggiungi(), { icona: "piu", solo: true, tipo: "piatto", disabled: eq.length >= 8 }));
       interni.pulisci();
-      svuota(banda, b ? [acceso([...v, "attivo"], nome, interni), interni.scelta([...v, "tipo"], Object.entries(TIPI_EQ), `${nome}, tipo`), interni.manopola([...v, "freq"], { chi: nome, colore: "blu" }), !notch && interni.manopola([...v, "gain_db"], { chi: nome, colore: "blu" }),
-        interni.manopola([...v, "q"], { chi: nome, colore: "blu" }), pulsante("Togli", () => g.togli(g.banda), { tipo: "piatto" })] : h("p", { class: "piccolo" }, "Nessuna banda. Il tasto più ne aggiunge una, o due tocchi sul grafico dove serve."));
+      bMossa.hidden = !b || notch;
+      svuota(banda, b ? [acceso([...v, "attivo"], nome, interni), interni.scelta([...v, "tipo"], Object.entries(TIPI_EQ), `${nome}, tipo`), di("ferma", interni.manopola([...v, "freq"], { chi: nome, colore: "blu" })), !notch && di("ferma", interni.manopola([...v, "gain_db"], { chi: nome, colore: "blu" })),
+        di("ferma", interni.manopola([...v, "q"], { chi: nome, colore: "blu" })), !notch && di("mossa", interni.manopola([...v, "din_db"], { nome: "Si muove", chi: nome, colore: "rosso" })), !notch && di("mossa", interni.manopola([...v, "soglia_db"], { chi: nome, colore: "rosso" })), pulsante("Togli", () => g.togli(g.banda), { tipo: "piatto" })] : h("p", { class: "piccolo" }, "Nessuna banda. Il tasto più ne aggiunge una, o due tocchi sul grafico dove serve."));
     }
     mostraBanda();
     legami.segui(via, () => { const eq = stato.leggi([...via, "eq"]); if (g.banda >= eq.length && eq.length) g.banda = eq.length - 1; g.aggiorna(); if (forma !== `${eq.length}/${g.banda}/${eq[g.banda]?.tipo === "notch"}`) mostraBanda(); else interni.aggiorna(); });
     let n = 0;
     vivi.add(() => { if (n++ % 2 === 0) g.tela.fai(); });
-    return h("section", { class: "modulo-eq", dati: { parte: "eq" } }, h("header", null, h("h3", null, "Equalizzatore"), numeri), g.el, banda);
+    const sezione = h("section", { class: "modulo-eq", dati: { parte: "eq" } }, h("header", null, h("h3", null, "Equalizzatore"), numeri, bMossa), g.el, banda);
+    return sezione;
   }
 
   function costruisciDettaglio() {
@@ -408,10 +450,25 @@ export async function apri([id, versioneId]) {
     const lufs = h("div", { class: "comandi" }), bL = h("button", { type: "button", class: "tasto acceso", su: { click: () => stato.imposta(viaL, stato.leggi(viaL) === null ? -14 : null, "Master, volume finale") } });
     let c = false;
     legami.segui(viaL, (v) => { bL.textContent = v === null ? "No" : "Sì"; bL.setAttribute("aria-pressed", String(v !== null)); bL.setAttribute("aria-label", `Porta al volume finale: ${v === null ? "no" : "sì"}`); if ((v !== null) !== c || !lufs.firstChild) { c = v !== null; const m = legami.figlio(); svuota(lufs, c ? m.manopola(viaL, { nome: "LUFS", chi: nome }) : h("p", { class: "piccolo" }, "Il volume resta com'è")); legamiLufs = m; } else legamiLufs?.aggiorna(); });
+    const quanto = h("p", { class: "piccolo" }), perBanda = h("p", { class: "piccolo" }), comeAbbina = h("p", { class: "piccolo" });
+    const gr = riduzione("limiter", () => audio.limiter && { riduzioni: { limiter: audio.limiter } });
+    let n = 0, r = [0, 0, 0];
+    const racconta = () => {
+      gr.passo();
+      const l = audio.limiter;
+      if (l) r = r.map((x, k) => Math.max(l.bande[k], x * 0.97));
+      if (n++ % 15) return;
+      const v = audio.volumeFinale;
+      quanto.textContent = stato.leggi(viaL) === null ? "" : !audio.finale ? "Spento nell'ascolto: accendi Finale" : v.noto !== null ? `${numero(v.noto)} dB, dalla resa di questa versione` : l ? `${numero(v.db)} dB, stimati sul tratto` : "Premi Ascolta per stimarlo";
+      perBanda.textContent = stato.leggi(["master", "limiter", "bande"]) !== 3 ? "Un picco di cassa abbassa tutto il mix" : l && audio.finale ? `Bassi ${numero(r[0])}, medi ${numero(r[1])}, alti ${numero(r[2])} dB` : "Scende solo la zona che fa il picco";
+      comeAbbina.textContent = !stato.leggi(viaA) || audio.curva ? "" : "Si sente dopo la prima resa di questa versione";
+    };
+    vivi.add(racconta); racconta();
     return [h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, h("h3", null, "Stereo")), h("div", { class: "comandi" }, legami.manopola(["master", "larghezza"], { chi: nome }), legami.manopola(["master", "mono_sotto_hz"], { chi: nome }))),
-      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bL, h("h3", null, "Volume finale")), lufs, h("p", { class: "piccolo" }, "Solo nella resa")),
-      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, acceso(["master", "limiter", "attivo"], "Limiter"), h("h3", null, "Limiter")), h("div", { class: "comandi" }, legami.manopola(["master", "limiter", "tetto_db"], { nome: "Tetto", chi: "Limiter" }), legami.manopola(["master", "limiter", "rilascio_ms"], { chi: "Limiter" })), h("p", { class: "piccolo" }, "Solo nella resa")),
-      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bA, h("h3", null, "Abbina al riferimento")), h("div", { class: "comandi" }, sel, legami.manopola(["master", "abbina", "intensita"], { chi: nome })), h("p", { class: "piccolo" }, "Solo nella resa"))];
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bL, h("h3", null, "Volume finale")), lufs, quanto),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, acceso(["master", "limiter", "attivo"], "Limiter"), h("h3", null, "Limiter"), legami.scelta(["master", "limiter", "bande"], [[1, "Banda unica"], [3, "Tre bande"]], "Limiter, bande"), gr.el), h("div", { class: "comandi" }, legami.manopola(["master", "limiter", "tetto_db"], { nome: "Tetto", chi: "Limiter" }), legami.manopola(["master", "limiter", "rilascio_ms"], { chi: "Limiter" })), perBanda),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, h("h3", null, "Dissolvenze")), h("div", { class: "comandi" }, legami.manopola(["master", "dissolvenza", "inizio_s"], { chi: "Dissolvenza" }), legami.manopola(["master", "dissolvenza", "fine_s"], { chi: "Dissolvenza" }))),
+      h("section", { class: "modulo-fx", dati: { parte: "uscita" } }, h("header", null, bA, h("h3", null, "Abbina al riferimento")), h("div", { class: "comandi" }, sel, legami.manopola(["master", "abbina", "intensita"], { chi: nome })), comeAbbina)];
   }
   let legamiLufs = null;
 
@@ -436,10 +493,15 @@ export async function apri([id, versioneId]) {
     avvisa("Trattamento copiato: scegli un altro canale e incolla");
     costruisciDettaglio();
   }
+  /** Il compressore incollato: sul master non si comanda, e nessuno comanda sé stesso. */
+  function comandoBuono(k, via) {
+    const { comando_id, ...resto } = k;
+    return via[0] === "master" ? resto : { ...resto, comando_id: tracciaDi(comando_id) && comando_id !== via[1] ? comando_id : null };
+  }
   function incollaQui() {
     const via = viaScelto(), o = stato.leggi(via);
     if (!copiate || !o?.eq) return;
-    stato.insieme("Incolla il trattamento", (scrivi) => { for (const [k, v] of Object.entries(copiate)) if (k in o) scrivi([...via, k], v); });
+    stato.insieme("Incolla il trattamento", (scrivi) => { for (const [k, v] of Object.entries(copiate)) if (k in o) scrivi([...via, k], k === "compressore" ? comandoBuono(v, via) : v); });
   }
   function ripristina() {
     const via = viaScelto(), t = tracciaDi(scelto), pred = base(via);
@@ -498,7 +560,7 @@ export async function apri([id, versioneId]) {
   const sceltaV = h("select", { "aria-label": "Versione", su: { change: conCura(async () => { const v = Number(sceltaV.value); sceltaV.value = versione.id; await apriVersione(v); }) } });
   const sporco = h("span", { class: "sporco", role: "status" });
   const mostraVersioni = () => { svuota(sceltaV, versioni.slice().reverse().map((v) => h("option", { value: v.id }, nomeV(v)))); sceltaV.value = versione.id; };
-  async function ricaricaVersioni() { versioni = await leggi(`/brani/${id}/versioni`); mostraVersioni(); }
+  async function ricaricaVersioni() { versioni = await leggi(`/brani/${id}/versioni`); mostraVersioni(); usaResa(); }
   const segnaIndirizzo = () => history.replaceState(null, "", `#/banco/${id}/${versione.id}`);
   async function apriVersione(vid) {
     if (vid === versione.id && !stato.sporco) return;
@@ -510,7 +572,7 @@ export async function apri([id, versioneId]) {
     buttaBozza();
     versione = nuova; tolteOra.clear();
     stato.sostituisci(versione.parametri);
-    segnaIndirizzo(); mostraVersioni();
+    segnaIndirizzo(); mostraVersioni(); usaResa();
     offriBozza().catch(avvisaErrore);
   }
   // la bozza salva i cambi da una caduta del browser: due secondi dopo l'ultimo. `nostra` = scritta o ripresa qui, quindi si può togliere
@@ -578,7 +640,7 @@ export async function apri([id, versioneId]) {
   const mostraBarra = () => {
     bAnnulla.disabled = !stato.puoAnnullare; bRipeti.disabled = !stato.puoRipetere;
     bAnnulla.title = stato.puoAnnullare ? `Annulla: ${stato.prossimoAnnulla}` : "Niente da annullare"; bRipeti.title = stato.puoRipetere ? `Ripeti: ${stato.prossimoRipeti}` : "Niente da ripetere";
-    const s = stato.sporco; sporco.textContent = s ? "Non salvata" : ""; bSalva.classList.toggle("primo", s); ponte.chiedi();
+    const s = stato.sporco; sporco.textContent = s ? "Non salvata" : ""; usaResa(); bSalva.classList.toggle("primo", s); ponte.chiedi();
   };
   const automatico = conCura(() => lavorazioni.automix(brano, sorgenti)), aParole = () => { scegli(scelto === "parole" ? brano.tracce[0].id : "parole", false); mostraVista("canale"); };
   const barra = h("div", { class: "banco-barra" }, h("div", { class: "dove" }, h("a", { class: "pulsante piatto solo", href: `#/progetto/${brano.progetto_id}`, "aria-label": "Torna al progetto", title: "Torna al progetto" }, pulsante("", null, { icona: "indietro" }).firstChild), h("h1", { title: brano.nome }, brano.nome), sceltaV, sporco),
@@ -597,9 +659,10 @@ export async function apri([id, versioneId]) {
     }
     if (e.altKey || scrive || e.target.closest?.("select") || (k.startsWith("arrow") && e.target.matches?.("input[type=range]"))) return;
     const t = tracciaDi(scelto), i = ordine().indexOf(scelto);
+    const canale = t ? ["tracce", t.id] : BUS.includes(scelto) ? ["bus", scelto] : null, nomeC = t?.nome ?? `Bus ${NOMI_BUS[scelto]?.toLowerCase()}`;
     if (k === " ") { if (e.target.closest?.("button, a")) return; alterna(); }
-    else if (k === "m" && t) stato.imposta(["tracce", t.id, "mute"], !stato.leggi(["tracce", t.id, "mute"]), `${t.nome}, muto`);
-    else if (k === "s" && t) stato.imposta(["tracce", t.id, "solo"], !stato.leggi(["tracce", t.id, "solo"]), `${t.nome}, solo`);
+    else if (k === "m" && canale) stato.imposta([...canale, "mute"], !stato.leggi([...canale, "mute"]), `${nomeC}, muto`);
+    else if (k === "s" && canale) stato.imposta([...canale, "solo"], !stato.leggi([...canale, "solo"]), `${nomeC}, solo`);
     else if (k === "c") copiaDaQui(); else if (k === "v") incollaQui(); else if (k === "d") cambiaDisegno();
     else if (k === "arrowright" || k === "arrowleft") { const n = ordine()[i + (k === "arrowright" ? 1 : -1)]; if (n !== undefined) scegli(n); }
     else if (/^[1-9]$/.test(k)) { const n = brano.tracce[Number(k) - 1]; if (n) scegli(n.id); }
@@ -610,7 +673,7 @@ export async function apri([id, versioneId]) {
 
   // ================================================================ collegamenti
   stato.addEventListener("cambia", ({ detail: { vecchia, nuova } }) => {
-    if (vecchia !== nuova) { audio.applica(nuova, vecchia); fissi.aggiorna(); legami.aggiorna(); if (vecchia.tracce !== nuova.tracce) { zitti(); mostraAuto(); onda.chiedi(); } }
+    if (vecchia !== nuova) { audio.applica(nuova, vecchia); fissi.aggiorna(); legami.aggiorna(); if (vecchia.tracce !== nuova.tracce || vecchia.bus !== nuova.bus) { zitti(); mostraAuto(); onda.chiedi(); stimaScarto(); } }
     mostraBarra(); tieniBozza();
   });
   audio.addEventListener("stato", mostraAudio);
@@ -630,15 +693,14 @@ export async function apri([id, versioneId]) {
     return false;
   }
 
-  let chiuso = false;
   audio.prepara(brano.tracce, stato.radice, da, a);
   costruisciCanali(); mostraVersioni(); mostraBarra(); mostraTratto();
   const zoom = onda.comandi();
   for (const x of [bDisegna, bAuto, nota, zoom]) x.classList.add("del-tratto");
   const el = h("div", { class: "banco" }, barra, ponte.el, h("div", { class: "banco-onda" }, onda.el), h("div", { class: "trasporto" }, bSuona, ora, h("span", { class: "gruppo del-tratto" }, h("span", { class: "piccolo" }, "In ciclo da"), cDa, h("span", { class: "piccolo" }, "a"), cA), bDisegna, bAuto, nota,
-    zoom, h("div", { class: "sala" }, h("label", { class: "ascolto" }, "Ascolto", volume), bMono, bAttenua)), dettaglio, canali, viste);
+    zoom, h("div", { class: "sala" }, h("label", { class: "ascolto" }, "Ascolto", volume), bFinale, bMono, bAttenua)), dettaglio, canali, viste);
   mostraVista("fader");
-  mostraAudio();
+  mostraAudio(); usaResa(); stimaScarto();
   return { titolo: brano.nome, el, annuncia, sporco: () => { stato.finisci(); return stato.sporco; }, salva: () => salva(), butta: buttaBozza, indirizzo: () => `banco/${id}/${versione.id}`,
     pronta() { document.body.classList.add("con-banco"); scegli(scelto); offriBozza().catch(avvisaErrore); }, stato, audio,
     chiudi() { chiuso = true; clearTimeout(attesaBozza); document.removeEventListener("keydown", tasti); cancelAnimationFrame(giro); audio.chiudi(); onda.butta(); ponte.butta(); stretto.removeEventListener("change", mostraScheda); for (const g of daButtare) g.butta(); } };

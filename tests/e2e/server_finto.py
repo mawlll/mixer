@@ -141,6 +141,13 @@ def esegui(lav: dict) -> dict:
         f.write_bytes(b"finto" * 1000)
         archivio.convertito(lav["id"], f)
         return {"sorgente_id": s["id"], "byte": 5000, "formato": p["formato"], "canali_ingresso": 2, "file": 1, "guadagno_db": 0.0, "nome": percorsi.nome_file(s["nome"].rsplit(".", 1)[0], est)}
+    if lav["tipo"] == "disco":
+        passi("Rendo i brani")
+        f = app / "disco.zip"
+        f.write_bytes(b"finto" * 1000)
+        archivio.convertito(lav["id"], f)
+        return {"progetto_id": p["progetto_id"], "byte": 5000, "nome": percorsi.nome_file(p["titolo"], "zip"), "file": len(p["brani"]), "durata_s": 125.0, "formato": p["formato"],
+                "brani": [{"titolo": "Brano", "durata_s": 60.0, "lufs": -14.0, "guadagno_db": x["guadagno_db"]} for x in p["brani"]], "avvisi": []}
     if lav["tipo"] == "dividi_canali":
         passi("Divido")
         fatti = [(scrivi(app / f"{i}.wav", 2, "voce"), n) for i, n in enumerate(("sinistra", "destra"))]

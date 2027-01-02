@@ -3,7 +3,7 @@ import { h, finestra, campo, scelta, spunta, avvisa, leggiTempo, tempo } from ".
 import { lavori, schema, sorgentiDi } from "./api.js";
 
 export const STILI = { naturale: ["Naturale", "rispetta la registrazione, interviene poco"], calda: ["Calda", "più corpo e nastro, alti morbidi"], moderna: ["Moderna", "più presenza, più compatta"] };
-export const FORMATI = { wav24: "WAV 24 bit, 48 kHz", wav16: "WAV 16 bit", flac: "FLAC senza perdita", mp3: "MP3 320 kbit/s", tracce_zip: "Tracce trattate, una per file (zip)" };
+export const FORMATI = { wav24: "WAV 24 bit, 48 kHz", wav16: "WAV 16 bit, 48 kHz", cd: "WAV 16 bit, 44,1 kHz, per CD", flac: "FLAC senza perdita", mp3: "MP3 320 kbit/s", tracce_zip: "Tracce trattate, una per file (zip)" };
 const annulla = { testo: "Annulla", valore: null };
 
 export async function automix(brano, sorgenti) {

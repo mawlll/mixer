@@ -13,7 +13,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
  && pip uninstall -y pip \
  && useradd -M -u 1000 mixaggio \
- && mkdir -p /dati /audio /sorgenti && chown 1000:1000 /dati /audio
+ && mkdir -p /dati /audio /copie /sorgenti && chown 1000:1000 /dati /audio /copie
 COPY --from=dipendenze /usr/local/lib/python3.13/site-packages/ /usr/local/lib/python3.13/site-packages/
 WORKDIR /app
 COPY comune/ comune/

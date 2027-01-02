@@ -22,7 +22,7 @@ from typing import Any, NotRequired, TypedDict
 from . import percorsi, schema
 from .errori import Conflitto, ErroreSchema, ErroreUtente, NonTrovato
 
-VERSIONE_DB = 2
+VERSIONE_DB = 3
 TETTO_CODA = 200
 TENTATIVI_MAX = 2                # un lavoro interrotto riparte una volta sola: se butta giù l'operaio, non lo fa per sempre
 LAVORI_TENUTI = 500
@@ -37,7 +37,7 @@ CREATE TABLE cestino (
   nome TEXT NOT NULL, spostati TEXT NOT NULL DEFAULT '[]', byte INTEGER NOT NULL DEFAULT 0, creato REAL NOT NULL);
 CREATE TABLE progetti (
   id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT NOT NULL, nota TEXT NOT NULL DEFAULT '',
-  creato REAL NOT NULL, aggiornato REAL NOT NULL, cestino_id INTEGER);
+  creato REAL NOT NULL, aggiornato REAL NOT NULL, cestino_id INTEGER, scaletta TEXT);
 CREATE TABLE sorgenti (
   id INTEGER PRIMARY KEY AUTOINCREMENT, progetto_id INTEGER NOT NULL REFERENCES progetti(id) ON DELETE CASCADE,
   nome TEXT NOT NULL, tipo TEXT NOT NULL CHECK (tipo IN ('audio','video')),
@@ -210,8 +210,12 @@ def prepara() -> None:
             for pezzo in _istruzioni(_SCHEMA):
                 c.execute(pezzo)
             c.execute(f"PRAGMA user_version={VERSIONE_DB}")
-        elif v == 1:
-            c.execute("ALTER TABLE caricamenti ADD COLUMN impronta TEXT NOT NULL DEFAULT ''")
+        elif v in (1, 2):
+            from . import copie
+            copie.copia(f"prima-della-versione-{VERSIONE_DB}")       # se non riesce non si aggiorna niente
+            if v == 1:
+                c.execute("ALTER TABLE caricamenti ADD COLUMN impronta TEXT NOT NULL DEFAULT ''")
+            c.execute("ALTER TABLE progetti ADD COLUMN scaletta TEXT")
             c.execute(f"PRAGMA user_version={VERSIONE_DB}")
         elif v != VERSIONE_DB:
             c.execute("ROLLBACK")
@@ -232,7 +236,7 @@ def _istruzioni(testo: str) -> Iterator[str]:
 
 
 # ------------------------------------------------------------------------------ attrezzi
-_JSON = {"analisi", "ritagli", "allineamento", "dettagli", "parametri", "motivi", "misure", "risultato", "spostati"}
+_JSON = {"analisi", "ritagli", "allineamento", "dettagli", "parametri", "motivi", "misure", "risultato", "spostati", "scaletta"}
 _VERO_FALSO = {"riferimento", "preferita", "annulla", "forza", "ascolto"}
 _NASCOSTI = {"cestino_id", "file", "spostati"}
 
@@ -343,6 +347,23 @@ def progetto_modifica(progetto_id: int, cambi: Mapping[str, Any]) -> dict:
     return progetto(progetto_id)
 
 
+def scaletta_scrivi(progetto_id: int, dati: Any) -> dict:
+    """L'ordine del disco, le pause e i livelli. Le versioni devono essere di questo progetto."""
+    p = schema.valida_scaletta(dati)
+    with transazione() as c:
+        _viva(c, "progetti", progetto_id)
+        _del_progetto(c, progetto_id, p["brani"])
+        c.execute("UPDATE progetti SET scaletta=?, aggiornato=? WHERE id=?", (_j(p), time.time(), progetto_id))
+        return progetto(progetto_id)
+
+
+def _del_progetto(c: sqlite3.Connection, progetto_id: int, voci: list[dict]) -> None:
+    for i, v in enumerate(voci):
+        b = _viva(c, "brani", _viva(c, "versioni", v["versione_id"])["brano_id"])
+        if b["progetto_id"] != progetto_id:
+            raise ErroreSchema([{"campo": f"brani[{i}].versione_id", "errore": "la versione è di un altro progetto"}])
+
+
 # ------------------------------------------------------------------------------ sorgenti
 def sorgente_da_disco(progetto_id: int, percorso: str) -> dict:
     """Registra un file di /sorgenti e mette in coda `analizza_sorgente`, che prima lo copia."""
@@ -428,7 +449,7 @@ def sorgenti_dai_canali(sorgente_id: int, file: Iterable[tuple[Path, str]]) -> l
 
 
 def convertito(lavoro_id: int, file: Path) -> None:
-    """Mette al suo posto il file di una conversione."""
+    """Mette al suo posto il file di una conversione o di un disco."""
     with transazione():
         _sposta(file, percorsi.cartella_convertiti(lavoro_id) / file.name)
 
@@ -436,11 +457,11 @@ def convertito(lavoro_id: int, file: Path) -> None:
 def convertito_file(lavoro_id: int) -> tuple[Path, str]:
     """(file, nome per chi scarica)."""
     r = lavoro(lavoro_id)
-    if r["tipo"] != "converti" or r["stato"] != "fatto":
-        raise NonTrovato("questa conversione non c'è")
+    if r["tipo"] not in ("converti", "disco") or r["stato"] != "fatto":
+        raise NonTrovato("questo file non c'è")
     trovati = [f for f in percorsi.cartella_convertiti(lavoro_id).glob("*") if f.is_file()]
     if not trovati:
-        raise NonTrovato(f"il file non c'è più: i file convertiti si tengono {GIORNI_CONVERTITI} giorni")
+        raise NonTrovato(f"il file non c'è più: i file pronti si tengono {GIORNI_CONVERTITI} giorni")
     return trovati[0], r["risultato"]["nome"]
 
 
@@ -733,7 +754,7 @@ def resa_aggiungi(versione_id: int, file: Path, formato: str, durata_s: float, m
     (che va nel cestino)."""
     if formato not in schema.FORMATI:
         raise ValueError("formato sconosciuto")
-    est = {"wav16": "wav", "wav24": "wav", "flac": "flac", "mp3": "mp3", "tracce_zip": "zip"}[formato]
+    est = {"wav16": "wav", "wav24": "wav", "cd": "wav", "flac": "flac", "mp3": "mp3", "tracce_zip": "zip"}[formato]
     with transazione() as c:
         v = _viva(c, "versioni", versione_id)
         b = _viva(c, "brani", v["brano_id"])
@@ -831,6 +852,10 @@ def _contesto(c: sqlite3.Connection, tipo: str, p: dict) -> dict[str, int]:
         if not ruoli(p["brano_id"]):
             raise Conflitto("il brano non ha tracce")
         return dove
+    if tipo == "disco":
+        _viva(c, "progetti", p["progetto_id"])
+        _del_progetto(c, p["progetto_id"], p["brani"])
+        return {"progetto_id": p["progetto_id"]}
     return pronto(_viva(c, "versioni", p["versione_id"])["brano_id"])
 
 
@@ -970,7 +995,7 @@ def lavori_recupera() -> dict[str, int]:
         # restano anche le proposte di taglio di ogni registrazione e i file convertiti ancora da scaricare: vivono solo qui
         c.execute("DELETE FROM lavori WHERE stato IN ('fatto','errore','annullato') AND id NOT IN (SELECT id FROM lavori ORDER BY id DESC LIMIT ?)"
                   " AND id NOT IN (SELECT MAX(id) FROM lavori WHERE tipo='trova_brani' AND stato='fatto' AND sorgente_id IN (SELECT id FROM sorgenti) GROUP BY sorgente_id)"
-                  " AND NOT (tipo='converti' AND stato='fatto' AND COALESCE(finito, 0) > ?)", (LAVORI_TENUTI, time.time() - GIORNI_CONVERTITI * 86400))
+                  " AND NOT (tipo IN ('converti','disco') AND stato='fatto' AND COALESCE(finito, 0) > ?)", (LAVORI_TENUTI, time.time() - GIORNI_CONVERTITI * 86400))
     appoggio = percorsi.AUDIO / "_lavori"
     for p in appoggio.iterdir() if appoggio.is_dir() else ():
         if p.is_dir() and p.name[:1] == "l" and p.name[1:].isdigit():
@@ -1055,6 +1080,9 @@ def cestina(tipo: str, oggetto_id: int, _dal_lavoro: bool = False) -> dict:
                 raise Conflitto("ci sono lavori in coda per questo brano: aspetta o annullali")
             for x in aperti:
                 lavoro_annulla(x["id"])
+        if tipo in ("sorgente", "brano", "traccia", "versione") and not _dal_lavoro and c.execute(
+                "SELECT 1 FROM lavori WHERE tipo='disco' AND progetto_id=? AND stato IN ('in_coda','in_corso','in_attesa')", (pid,)).fetchone():
+            raise Conflitto("si sta preparando il disco di questo progetto: aspetta che finisca o annullalo")
         if tipo == "sorgente" and not _dal_lavoro and c.execute(
                 "SELECT 1 FROM lavori l, json_each(l.parametri, '$.ritagli') j WHERE l.tipo='crea_brano'"
                 " AND l.stato IN ('in_coda','in_corso','in_attesa') AND json_extract(j.value, '$.sorgente_id')=?", (r["id"],)).fetchone():

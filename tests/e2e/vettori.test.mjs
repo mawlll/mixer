@@ -2,7 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { Compressore, Gate, DeEsser, Saturazione, Campo, Eco, impulsoRiverbero, automazioneDb, guadagno, lufs } from "../../pannello/statici/js/audio/dinamica.js";
+import { Compressore, Gate, DeEsser, EqDinamico, Campo, Eco, impulsoRiverbero, automazioneDb, guadagno, lufs } from "../../pannello/statici/js/audio/dinamica.js";
+import { Finale, Saturazione as Saturazione4, Attesa } from "../../pannello/statici/js/audio/finale.js";
+import { VolumeFinale, curvaAbbina, lufsDa } from "../../pannello/statici/js/audio/volume.js";
+import { Saturazione } from "./saturazione_semplice.mjs";
 
 const cartella = new URL("../vettori/", import.meta.url);
 const EFFETTI = { compressore: Compressore, gate: Gate, deesser: DeEsser, saturazione: Saturazione, larghezza: Campo, mono_sotto: Campo, eco: Eco };
@@ -45,4 +48,39 @@ test("compressore che ascolta da 100 Hz: stessi numeri del motore, spento o manc
   const e = new Compressore(p), x = segnale();
   e.regola({ ...p, ascolta_da_hz: 100 }); assert.deepEqual(passa(e, x), y);
   e.regola(p); assert.equal(e.f, null);
+});
+
+// ---------------------------------------------------------------- quello che nasce dal motore vero (tests/vettori/genera_motore.py)
+const motore = JSON.parse(readFileSync(new URL("motore/tutti.json", cartella), "utf8"));
+const campioni = (t) => { const b = Buffer.from(t, "base64"); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+const ingresso = motore.ingresso.map(campioni);
+for (const [nome, v] of Object.entries(motore.casi)) test(`come il motore: ${nome}`, () => {
+  const e = { finale: Finale, saturazione: Saturazione4, eqdin: EqDinamico, comandato: Compressore }[v.effetto], f = new e(v.parametri), lat = f.lat ?? 0, n = ingresso[0].length;
+  const comandato = v.effetto === "comandato", da = comandato ? [ingresso[1].map((x) => x * 0.5), ingresso[0].map((x) => x * 0.5)] : ingresso;
+  const x = da.map((c) => { const y = new Float32Array(Math.ceil((n + lat) / 128) * 128); y.set(c); return y; }), chiave = new Float32Array(x[0].length);
+  chiave.set(ingresso[0]);
+  for (let i = 0; i < x[0].length; i += 128) f.passa(x.map((c) => c.subarray(i, i + 128)), 128, comandato ? [chiave.subarray(i, i + 128)] : undefined);
+  let peggio = 0, dove = 0;
+  v.atteso.map(campioni).forEach((a, c) => a.forEach((w, k) => { const d = Math.abs(w - x[c][k * motore.passo + lat]); if (d > peggio) { peggio = d; dove = k * motore.passo; } }));
+  assert.ok(peggio < 2e-4, `scarto massimo ${peggio} al campione ${dove}`);
+});
+test("ritardo puro: esatto al campione", () => {
+  const a = new Attesa({ campioni: 40 }), x = Float32Array.from({ length: 512 }, (_, i) => i + 1), y = x.slice();
+  for (let i = 0; i < 512; i += 128) a.passa([y.subarray(i, i + 128)], 128);
+  assert.ok(y.every((v, i) => v === (i < 40 ? 0 : i - 39)));
+});
+test("somiglianza al riferimento: stesso filtro del motore, e si scala con l'intensità", () => {
+  const a = motore.abbina, atteso = campioni(a.atteso[0]), h = curvaAbbina(a, a.intensita);
+  assert.equal(h.length, atteso.length);
+  let peggio = 0; h.forEach((v, i) => { peggio = Math.max(peggio, Math.abs(v - atteso[i])); });
+  assert.ok(peggio < 1e-4, `scarto massimo ${peggio}`);
+  const nulla = curvaAbbina(a, 0); assert.ok(Math.abs(nulla[2048] - 1) < 1e-3 && Math.abs(nulla[2000]) < 1e-3, "a zero passa tutto uguale");
+});
+test("volume finale: arriva al voluto, rispetta la resa, tace nel silenzio", () => {
+  const energia = (db) => 10 ** ((db + 0.691) / 10), corri = (v, db, voluto, giri = 600) => { for (let i = 0; i < giri; i++) { const e = energia(db), g = 10 ** (v.db / 20); v.senti({ prima: e, dopo: e * g * g, guadagno: g }, voluto); } return v.db; };
+  assert.ok(Math.abs(lufsDa(Array(100).fill(energia(-20))) + 20) < 1e-9);
+  const v = new VolumeFinale(); assert.ok(Math.abs(corri(v, -23, -14) - 9) < 0.05, String(v.db)); assert.equal(v.stimato, true);
+  v.noto = 4.2; corri(v, -23, -14, 1); assert.equal(v.db, 4.2); assert.equal(v.stimato, false);
+  const s = new VolumeFinale(); s.scarto = 3; assert.ok(Math.abs(corri(s, -23, -14) - 6) < 0.05, "un'introduzione piano resta piano");
+  const z = new VolumeFinale(); assert.equal(corri(z, -200, -14), 0); corri(v, -23, null, 1); assert.equal(v.db, 0);
 });
